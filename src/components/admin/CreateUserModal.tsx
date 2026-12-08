@@ -1,9 +1,11 @@
 'use client';
 
 import { useState } from 'react';
+import { AlertCircle, ExternalLink, Lock, Mail, User } from 'lucide-react';
 import { Dialog } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
-import { UserPlus, Mail, Lock, User, Shield, AlertCircle, ExternalLink } from 'lucide-react';
+import { Input } from '@/components/ui/Input';
+import { ChipGroup } from '@/components/ui/SegmentedControl';
 import { useAuth } from '@/hooks/useAuth';
 
 interface CreateUserModalProps {
@@ -12,60 +14,37 @@ interface CreateUserModalProps {
   onSuccessToast?: (msg: string) => void;
 }
 
-export function CreateUserModal({
-  isOpen,
-  onClose,
-  onSuccessToast,
-}: CreateUserModalProps) {
+export function CreateUserModal({ isOpen, onClose, onSuccessToast }: CreateUserModalProps) {
   const { createAdminUser, isConfigured } = useAuth();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<'user' | 'admin'>('user');
-
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (!email.trim() || !password.trim()) return setErrorMsg('Harap masukkan email dan kata sandi.');
+    if (password.length < 6) return setErrorMsg('Kata sandi minimal 6 karakter.');
 
-    if (!email.trim() || !password.trim()) {
-      setErrorMsg('Harap masukkan email dan kata sandi.');
-      return;
-    }
-
-    if (password.length < 6) {
-      setErrorMsg('Kata sandi minimal 6 karakter.');
-      return;
-    }
-
-    setIsSubmitting(true);
-
+    setSubmitting(true);
     try {
-      const res = await createAdminUser(
-        email.trim(),
-        password.trim(),
-        fullName.trim(),
-        role
-      );
-
+      const res = await createAdminUser(email.trim(), password.trim(), fullName.trim(), role);
       if (res.error) {
         setErrorMsg(res.error);
       } else {
-        if (onSuccessToast) {
-          onSuccessToast(res.message || `Akun ${email} berhasil dibuat.`);
-        }
+        onSuccessToast?.(res.message || `Akun ${email} berhasil dibuat.`);
         setFullName('');
         setEmail('');
         setPassword('');
         onClose();
       }
     } catch (err: unknown) {
-      const errObj = err as Error;
-      setErrorMsg(errObj.message || 'Gagal membuat akun.');
+      setErrorMsg((err as Error).message || 'Gagal membuat akun.');
     } finally {
-      setIsSubmitting(false);
+      setSubmitting(false);
     }
   };
 
@@ -73,133 +52,66 @@ export function CreateUserModal({
     <Dialog
       isOpen={isOpen}
       onClose={onClose}
-      title="Buat Akun Pengguna Baru"
-      description="Hanya Administrator yang memiliki akses untuk membuat akun baru"
-      maxWidth="md"
+      title="Tambah akun pengguna"
+      description="Hanya admin yang dapat membuat akun baru."
+      size="md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} className="hidden sm:inline-flex">
+            Batal
+          </Button>
+          <Button type="submit" form="create-user-form" isLoading={submitting}>
+            Buat akun
+          </Button>
+        </>
+      }
     >
-      <form onSubmit={handleSubmit} className="space-y-4 pt-2">
+      <form id="create-user-form" onSubmit={handleSubmit} className="space-y-4" noValidate>
         {errorMsg && (
-          <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
-            <div className="leading-relaxed">
-              <span>{errorMsg}</span>
+          <div role="alert" className="flex items-start gap-2 rounded-xl bg-danger-soft p-3 text-caption text-danger">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <p>{errorMsg}</p>
               {isConfigured && (
-                <div className="mt-2 pt-2 border-t border-rose-500/20">
-                  <a
-                    href="https://supabase.com/dashboard"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-accent hover:underline"
-                  >
-                    Buka Supabase Dashboard &gt; Auth &gt; Users &gt; Add User
-                    <ExternalLink className="h-3 w-3" />
-                  </a>
-                </div>
+                <a
+                  href="https://supabase.com/dashboard"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1.5 inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+                >
+                  Atau buat lewat Supabase Dashboard › Auth › Users <ExternalLink className="h-3 w-3" />
+                </a>
               )}
             </div>
           </div>
         )}
-
-        <div>
-          <label className="block text-xs font-bold text-text-secondary mb-1.5">
-            Nama Lengkap Pengguna
-          </label>
-          <div className="relative flex items-center">
-            <User className="absolute left-3.5 h-4 w-4 text-text-muted" />
-            <input
-              type="text"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              placeholder="Contoh: Rina Anggraini"
-              required
-              className="w-full rounded-xl bg-surface-elevated border border-border pl-10 pr-4 py-2.5 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent transition-all"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-xs font-bold text-text-secondary mb-1.5">
-            Alamat Email Pengguna
-          </label>
-          <div className="relative flex items-center">
-            <Mail className="absolute left-3.5 h-4 w-4 text-text-muted" />
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="pengguna@email.com"
-              required
-              className="w-full rounded-xl bg-surface-elevated border border-border pl-10 pr-4 py-2.5 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent transition-all"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-xs font-bold text-text-secondary mb-1.5">
-            Kata Sandi Awal
-          </label>
-          <div className="relative flex items-center">
-            <Lock className="absolute left-3.5 h-4 w-4 text-text-muted" />
-            <input
-              type="text"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Kata sandi sementara (min 6 karakter)"
-              required
-              className="w-full rounded-xl bg-surface-elevated border border-border pl-10 pr-4 py-2.5 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent transition-all font-mono"
-            />
-          </div>
-          <span className="text-[11px] text-text-muted mt-1 block">
-            Pengguna dapat mengubah kata sandi ini sendiri kapan saja setelah masuk.
-          </span>
-        </div>
-
-        <div>
-          <label className="block text-xs font-bold text-text-secondary mb-1.5">
-            Peran (Role)
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setRole('user')}
-              className={`p-2.5 rounded-xl border text-xs font-bold transition-all text-center ${
-                role === 'user'
-                  ? 'border-accent bg-accent/15 text-accent'
-                  : 'border-border bg-surface-elevated text-text-muted'
-              }`}
-            >
-              Pengguna Biasa
-            </button>
-            <button
-              type="button"
-              onClick={() => setRole('admin')}
-              className={`p-2.5 rounded-xl border text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 ${
-                role === 'admin'
-                  ? 'border-accent bg-accent/15 text-accent'
-                  : 'border-border bg-surface-elevated text-text-muted'
-              }`}
-            >
-              <Shield className="h-3.5 w-3.5" />
-              Administrator
-            </button>
-          </div>
-        </div>
-
-        <div className="flex justify-end gap-2.5 pt-3 border-t border-border">
-          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-            Batal
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            size="sm"
-            disabled={isSubmitting}
-            className="flex items-center gap-1.5"
-          >
-            <UserPlus className="h-4 w-4" />
-            <span>{isSubmitting ? 'Membuat Akun...' : 'Buatkan Akun'}</span>
-          </Button>
-        </div>
+        <Input label="Nama lengkap" value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="mis. Rina Anggraini" leftIcon={<User />} required />
+        <Input label="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nama@email.com" leftIcon={<Mail />} autoComplete="off" required />
+        <Input
+          label="Kata sandi awal"
+          type="text"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="Minimal 6 karakter"
+          leftIcon={<Lock />}
+          hint="Bagikan ke pengguna; mereka bisa mengubahnya di Profil."
+          className="font-mono"
+          autoComplete="off"
+          required
+        />
+        <fieldset>
+          <legend className="mb-2 text-label font-semibold text-ink-soft">Peran</legend>
+          <ChipGroup
+            label="Peran"
+            value={role}
+            onChange={setRole}
+            columns={2}
+            options={[
+              { value: 'user', label: 'Pengguna' },
+              { value: 'admin', label: 'Admin' },
+            ]}
+          />
+        </fieldset>
       </form>
     </Dialog>
   );

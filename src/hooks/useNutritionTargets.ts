@@ -24,10 +24,21 @@ export function useNutritionTargets(date?: string) {
     reload();
   }, [reload, user?.id]); // Reload saat user login atau berubah
 
+  // Targets arrive from Supabase after hydration, or change when the profile is saved elsewhere.
+  useEffect(() => {
+    window.addEventListener('nutrack:hydrated', reload);
+    window.addEventListener('nutrack:targets_updated', reload);
+    return () => {
+      window.removeEventListener('nutrack:hydrated', reload);
+      window.removeEventListener('nutrack:targets_updated', reload);
+    };
+  }, [reload]);
+
   const saveTarget = useCallback(
     (target: Omit<NutritionTarget, 'id' | 'createdAt'>) => {
       const saved = storage.saveNutritionTarget(target);
       reload();
+      window.dispatchEvent(new Event('nutrack:targets_updated'));
       return saved;
     },
     [reload],

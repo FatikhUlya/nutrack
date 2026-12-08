@@ -1,252 +1,148 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Navbar } from '@/components/layout/Navbar';
-import { BottomNav } from '@/components/layout/BottomNav';
-import { DateNavigator } from '@/components/dashboard/DateNavigator';
-import { CalorieSummaryCard } from '@/components/dashboard/CalorieSummaryCard';
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
+import { endOfWeek, format, parseISO, startOfWeek } from 'date-fns';
+import { id } from 'date-fns/locale';
+import { PageHeader } from '@/components/layout/PageHeader';
+import { Avatar } from '@/components/layout/Avatar';
+import { WeekStrip } from '@/components/dashboard/WeekStrip';
+import { DailySummaryCard } from '@/components/dashboard/DailySummaryCard';
+import { NextStepCard } from '@/components/dashboard/NextStepCard';
 import { DailyMealsList } from '@/components/dashboard/DailyMealsList';
-import { FoodScannerModal } from '@/components/scanner/FoodScannerModal';
-import { FoodSearchModal } from '@/components/food/FoodSearchModal';
-import { LogActionModal } from '@/components/dashboard/LogActionModal';
 import { MealDetailModal } from '@/components/dashboard/MealDetailModal';
-import { ToastContainer } from '@/components/ui/Toast';
+import { WeightCard } from '@/components/dashboard/WeightCard';
+import { Button } from '@/components/ui/Button';
+import { useLogFlow } from '@/components/log/LogFlowProvider';
+import { useAuth } from '@/hooks/useAuth';
 import { useFoodDiary } from '@/hooks/useFoodDiary';
 import { useNutritionTargets } from '@/hooks/useNutritionTargets';
 import { useProfile } from '@/hooks/useProfile';
-import { useToast } from '@/hooks/useToast';
-import { today } from '@/lib/utils';
-import type { MealType, CreateFoodEntryInput } from '@/types';
-import { Scan, Sparkles, ArrowRight } from 'lucide-react';
+import { getDailyNutritionForRange } from '@/lib/database/storage';
+import { onDiaryChange } from '@/lib/events';
+import { greeting, MEAL_ORDER, resolveTargets } from '@/lib/meals';
+import { today, toDateString } from '@/lib/utils';
+import type { MealType } from '@/types';
 
-export default function DashboardPage() {
+export default function HomePage() {
   const [selectedDate, setSelectedDate] = useState<string>(today());
+  const [detailMeal, setDetailMeal] = useState<MealType | null>(null);
+  const [weekCalories, setWeekCalories] = useState<Record<string, number>>({});
 
-  // Modal States
-  const [isScannerOpen, setIsScannerOpen] = useState(false);
-  const [isLogModalOpen, setIsLogModalOpen] = useState(false);
-  const [isFoodSearchOpen, setIsFoodSearchOpen] = useState(false);
-  const [isMealDetailOpen, setIsMealDetailOpen] = useState(false);
-
-  const [activeMealType, setActiveMealType] = useState<MealType>('breakfast');
-  const [detailMealType, setDetailMealType] = useState<MealType>('lunch');
-
-  const { toasts, removeToast, showSuccess, showError } = useToast();
-  const { profile, updateProfile } = useProfile();
+  const { user } = useAuth();
+  const { profile, isLoading: profileLoading } = useProfile();
   const { activeTarget } = useNutritionTargets(selectedDate);
-  const { entries, totals, byMeal, addEntry, deleteEntry } = useFoodDiary(selectedDate);
+  const { totals, byMeal } = useFoodDiary(selectedDate);
+  const log = useLogFlow();
 
+  // Deep link from Progres: /?date=YYYY-MM-DD
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const dateParam = params.get('date');
-      if (dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
-        setSelectedDate(dateParam);
-      }
-    }
+    const d = new URLSearchParams(window.location.search).get('date');
+    if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) setSelectedDate(d);
   }, []);
 
-  // Open Log Modal (from Central FAB or quick action)
-  const handleOpenLogModal = () => {
-    setIsLogModalOpen(true);
-  };
+  // Calorie totals for the visible week (drives the day rings).
+  useEffect(() => {
+    const load = () => {
+      const base = parseISO(selectedDate);
+      const start = toDateString(startOfWeek(base, { weekStartsOn: 1 }));
+      const end = toDateString(endOfWeek(base, { weekStartsOn: 1 }));
+      const map: Record<string, number> = {};
+      getDailyNutritionForRange(start, end).forEach((d) => (map[d.date] = d.caloriesKcal));
+      setWeekCalories(map);
+    };
+    load();
+    const off = onDiaryChange(load);
+    window.addEventListener('nutrack:hydrated', load);
+    return () => {
+      off();
+      window.removeEventListener('nutrack:hydrated', load);
+    };
+  }, [selectedDate]);
 
-  // Open Food Search for a specific meal (from Log Modal 2x2 grid or '+' button)
-  const handleOpenFoodSearch = (mealType: MealType = 'breakfast') => {
-    setActiveMealType(mealType);
-    setIsFoodSearchOpen(true);
-  };
+  const targets = resolveTargets(activeTarget);
+  const isToday = selectedDate === today();
+  const caloriesLeft = Math.round(targets.calories - totals.caloriesKcal);
+  const loggedMeals = useMemo(() => new Set(MEAL_ORDER.filter((m) => byMeal[m]?.length)), [byMeal]);
+  const name = profile?.displayName || user?.displayName || '';
+  const dateLabel = format(parseISO(selectedDate), 'EEEE, d MMMM', { locale: id });
 
-  // Open Meal Detail view (from Daily Meals Card click)
-  const handleOpenMealDetail = (mealType: MealType) => {
-    setDetailMealType(mealType);
-    setIsMealDetailOpen(true);
-  };
+  const openFor = (meal?: MealType) => log.openLog({ date: selectedDate, mealType: meal });
 
-  // Save items from FoodSearchModal or FoodScannerModal
-  const handleSaveScannedItems = (items: CreateFoodEntryInput[]) => {
-    try {
-      items.forEach((item) => {
-        addEntry(item);
-      });
-      showSuccess('Makanan Dicatat', `${items.length} item berhasil ditambahkan ke buku harian.`);
-    } catch {
-      showError('Gagal Menyimpan', 'Terjadi kesalahan saat menambahkan catatan makanan.');
-    }
-  };
-
-  const handleDeleteFood = (id: string) => {
-    try {
-      deleteEntry(id);
-      showSuccess('Dihapus', 'Item makanan telah dihapus.');
-    } catch {
-      showError('Gagal Menghapus', 'Gagal menghapus item makanan.');
-    }
-  };
-
-  const handleUpdateWeight = (weightKg: number) => {
-    if (profile) {
-      updateProfile({ weightKg });
-      showSuccess('Berat Badan Diperbarui', `Berat badan dicatat: ${weightKg} kg.`);
-    }
-  };
+  const nextStep = (
+    <NextStepCard
+      hasProfile={profileLoading || Boolean(profile)}
+      isToday={isToday}
+      loggedMeals={loggedMeals}
+      caloriesLeft={caloriesLeft}
+      calorieTarget={targets.calories}
+      onScan={(m) => log.openScanner({ date: selectedDate, mealType: m })}
+      onSearch={(m) => log.openSearch({ date: selectedDate, mealType: m })}
+      onLog={() => openFor()}
+      onBackToToday={() => setSelectedDate(today())}
+    />
+  );
 
   return (
-    <div className="min-h-screen bg-[#17191B] text-[#F4F5F6] pb-28 md:pb-12 font-sans">
-      {/* Desktop Top Navbar */}
-      <Navbar
-        onOpenQuickAdd={() => handleOpenFoodSearch('lunch')}
-        onOpenScanner={() => setIsScannerOpen(true)}
+    <>
+      <PageHeader
+        eyebrow={isToday ? `Hari ini · ${dateLabel}` : dateLabel}
+        title={isToday ? `${greeting()}${name ? `, ${name.split(' ')[0]}` : ''}` : 'Catatan harian'}
+        actions={
+          <>
+            {!isToday && (
+              <Button variant="secondary" size="sm" onClick={() => setSelectedDate(today())}>
+                Hari ini
+              </Button>
+            )}
+            <Link href="/profile" className="rounded-full lg:hidden" aria-label="Profil">
+              <Avatar name={name || user?.email} />
+            </Link>
+          </>
+        }
       />
 
-      {/* Main Container - Responsive layout (Phone frame on mobile, expanded dashboard on laptop) */}
-      <main className="mx-auto max-w-md md:max-w-4xl lg:max-w-5xl px-4 sm:px-6 pt-4 space-y-4">
-        {/* Date Navigator & App Header */}
-        <DateNavigator
-          currentDate={selectedDate}
-          onDateChange={(d) => setSelectedDate(d)}
-        />
-
-        {/* Laptop / Desktop Responsive Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
-          {/* Main Hero Card Column */}
-          <div className="md:col-span-7 lg:col-span-8 space-y-4">
-            {/* Calorie Hero Gauge Card in Neon Dark Mode */}
-            <CalorieSummaryCard
-              caloriesConsumed={totals.caloriesKcal}
-              proteinConsumed={totals.proteinG}
-              carbsConsumed={totals.carbsG}
-              fatConsumed={totals.fatG}
-              target={activeTarget}
-              caloriesBurned={108}
-            />
-
-            {/* Quick AI Camera Banner - Neon Glow Card */}
-            <div
-              onClick={() => setIsScannerOpen(true)}
-              className="flex items-center gap-4 rounded-2xl bg-[#202326] p-4 cursor-pointer shadow-card border border-[#D6FF3F]/30 hover:border-[#D6FF3F] hover:shadow-neon-glow active:scale-[0.99] transition-all group"
-            >
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#D6FF3F]/15 border border-[#D6FF3F]/30 text-[#D6FF3F] group-hover:scale-105 transition-transform">
-                <Scan className="h-6 w-6" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="text-sm font-extrabold text-[#F4F5F6] flex items-center gap-1.5">
-                  <span>AI Camera Food Scanner</span>
-                  <Sparkles className="h-3.5 w-3.5 text-[#D6FF3F]" />
-                </div>
-                <div className="text-xs text-[#A7ADB3] truncate mt-0.5">
-                  Foto makanan & biarkan Gemini AI menganalisis makronutrisi otomatis
-                </div>
-              </div>
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#D6FF3F]/15 text-[#D6FF3F] group-hover:bg-[#D6FF3F] group-hover:text-[#17191B] transition-all">
-                <ArrowRight className="h-4 w-4" />
-              </div>
-            </div>
-
-            {/* Daily Meals List (Breakfast, Lunch, Dinner, Snack cards) */}
-            <DailyMealsList
-              entries={entries}
-              target={activeTarget}
-              onSelectMealDetail={handleOpenMealDetail}
-              onQuickAdd={handleOpenFoodSearch}
-            />
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-6">
+        <div className="space-y-5 lg:space-y-6">
+          <WeekStrip
+            currentDate={selectedDate}
+            onDateChange={setSelectedDate}
+            caloriesByDate={{ ...weekCalories, [selectedDate]: totals.caloriesKcal }}
+            calorieTarget={targets.calories}
+          />
+          <DailySummaryCard
+            consumed={{ calories: totals.caloriesKcal, protein: totals.proteinG, carbs: totals.carbsG, fat: totals.fatG }}
+            targets={targets}
+            isToday={isToday}
+          />
+          <div className="lg:hidden">
+            {nextStep}
           </div>
-
-          {/* Desktop Sidebar Column for quick targets & profile */}
-          <div className="hidden md:block md:col-span-5 lg:col-span-4 space-y-4">
-            <div className="bg-[#202326] rounded-3xl p-5 shadow-card border border-[#2D3134] space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-black text-[#F4F5F6]">Target Nutrisi Harian</h3>
-                <span className="text-[11px] font-bold text-[#D6FF3F] bg-[#D6FF3F]/15 px-2.5 py-0.5 rounded-full border border-[#D6FF3F]/30">
-                  {profile?.goal ? profile.goal.toUpperCase() : 'MAINTENANCE'}
-                </span>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div className="flex justify-between items-center py-1.5 border-b border-[#2D3134]">
-                  <span className="text-[#A7ADB3] font-medium">Target Kalori</span>
-                  <span className="font-extrabold text-[#D6FF3F]">{activeTarget?.calorieTargetKcal ?? 2000} kcal</span>
-                </div>
-                <div className="flex justify-between items-center py-1.5 border-b border-[#2D3134]">
-                  <span className="text-[#A7ADB3] font-medium">Target Protein</span>
-                  <span className="font-extrabold text-[#77B7FF]">{activeTarget?.proteinTargetG ?? 140}g</span>
-                </div>
-                <div className="flex justify-between items-center py-1.5 border-b border-[#2D3134]">
-                  <span className="text-[#A7ADB3] font-medium">Target Karbohidrat</span>
-                  <span className="font-extrabold text-[#67E8F9]">{activeTarget?.carbsTargetG ?? 220}g</span>
-                </div>
-                <div className="flex justify-between items-center py-1.5">
-                  <span className="text-[#A7ADB3] font-medium">Target Lemak</span>
-                  <span className="font-extrabold text-[#C4B5FD]">{activeTarget?.fatTargetG ?? 65}g</span>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleOpenLogModal}
-                className="w-full py-3 rounded-2xl bg-[#D6FF3F] text-[#17191B] font-bold text-xs shadow-neon-glow hover:bg-[#C7F02D] active:scale-[0.98] transition-all flex items-center justify-center gap-1.5"
-              >
-                <span>Catat Makanan / Minuman</span>
-              </button>
-            </div>
+          <DailyMealsList byMeal={byMeal} calorieTarget={targets.calories} onOpenMeal={setDetailMeal} onAdd={openFor} />
+          <div className="lg:hidden">
+            <WeightCard profileWeight={profile?.weightKg} onLog={() => log.openWeight({ date: selectedDate })} />
           </div>
         </div>
-      </main>
 
-      {/* ========================================================= */}
-      {/* MODALS                                                    */}
-      {/* ========================================================= */}
+        <aside className="hidden space-y-6 lg:block">
+          {nextStep}
+          <WeightCard profileWeight={profile?.weightKg} onLog={() => log.openWeight({ date: selectedDate })} />
+        </aside>
+      </div>
 
-      {/* 1. Camera AI Scanner Modal */}
-      <FoodScannerModal
-        isOpen={isScannerOpen}
-        onClose={() => setIsScannerOpen(false)}
-        consumptionDate={selectedDate}
-        defaultMealType={activeMealType}
-        onSaveItems={handleSaveScannedItems}
-      />
-
-      {/* 2. Log Bottom Sheet Modal (Meal 2x2 grid, Water, Weight) */}
-      <LogActionModal
-        isOpen={isLogModalOpen}
-        onClose={() => setIsLogModalOpen(false)}
-        entries={entries}
-        target={activeTarget}
-        onSelectMeal={(m) => handleOpenFoodSearch(m)}
-        onUpdateWeight={handleUpdateWeight}
-        currentWeightKg={profile?.weightKg ?? 70}
-      />
-
-      {/* 3. Food Search & Recently Had Modal */}
-      <FoodSearchModal
-        isOpen={isFoodSearchOpen}
-        onClose={() => setIsFoodSearchOpen(false)}
-        mealType={activeMealType}
-        consumptionDate={selectedDate}
-        onAddEntries={handleSaveScannedItems}
-        onOpenScanner={() => setIsScannerOpen(true)}
-      />
-
-      {/* 4. Meal Detail View Modal */}
       <MealDetailModal
-        isOpen={isMealDetailOpen}
-        onClose={() => setIsMealDetailOpen(false)}
-        mealType={detailMealType}
-        entries={byMeal[detailMealType] || []}
-        target={activeTarget}
-        onAddMore={(m) => handleOpenFoodSearch(m)}
-        onDeleteEntry={handleDeleteFood}
+        isOpen={detailMeal !== null}
+        onClose={() => setDetailMeal(null)}
+        mealType={detailMeal ?? 'breakfast'}
+        entries={detailMeal ? byMeal[detailMeal] ?? [] : []}
+        calorieTarget={targets.calories}
+        onAdd={(m) => {
+          setDetailMeal(null);
+          openFor(m);
+        }}
+        onEdit={log.openEdit}
+        onDelete={log.deleteEntry}
       />
-
-      {/* 5. Docked Mobile Bottom Navigation Bar */}
-      <BottomNav
-        onOpenLogModal={handleOpenLogModal}
-        onOpenScanner={() => setIsScannerOpen(true)}
-        onOpenMealSelection={() => handleOpenFoodSearch('lunch')}
-      />
-
-      {/* Toast Notification Popups */}
-      <ToastContainer toasts={toasts} onClose={removeToast} />
-    </div>
+    </>
   );
 }

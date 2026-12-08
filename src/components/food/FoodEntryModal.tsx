@@ -1,308 +1,226 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { Calculator, Trash2 } from 'lucide-react';
 import { Dialog } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { Input, NumberInput } from '@/components/ui/Input';
-import { useSavedFoods } from '@/hooks/useSavedFoods';
-import type { FoodEntry, CreateFoodEntryInput, MealType } from '@/types';
-import { MEAL_TYPE_LABELS } from '@/types';
-import { Sparkles, Bookmark, Calculator } from 'lucide-react';
+import { ChipGroup } from '@/components/ui/SegmentedControl';
+import { MEAL_META, MEAL_ORDER } from '@/lib/meals';
+import type { CreateFoodEntryInput, FoodEntry, MealType } from '@/types';
 
 interface FoodEntryModalProps {
   isOpen: boolean;
   onClose: () => void;
-  defaultMealType?: MealType;
-  editingEntry?: FoodEntry | null;
+  /** Back to the previous step of the log flow (create mode only). */
+  onBack?: () => void;
   consumptionDate: string;
-  onSave: (entry: CreateFoodEntryInput, saveToFavorites?: boolean) => void;
+  defaultMealType: MealType;
+  /** Prefill the name, e.g. from an unmatched search query. */
+  initialName?: string;
+  editingEntry?: FoodEntry | null;
+  onSubmit: (input: CreateFoodEntryInput, opts: { saveToFavorites: boolean }) => void;
+  onDelete?: (entry: FoodEntry) => void;
 }
+
+type Num = number | '';
 
 export function FoodEntryModal({
   isOpen,
   onClose,
-  defaultMealType = 'breakfast',
-  editingEntry = null,
+  onBack,
   consumptionDate,
-  onSave,
+  defaultMealType,
+  initialName = '',
+  editingEntry = null,
+  onSubmit,
+  onDelete,
 }: FoodEntryModalProps) {
-  const { savedFoods } = useSavedFoods();
-
   const [mealType, setMealType] = useState<MealType>(defaultMealType);
   const [foodName, setFoodName] = useState('');
-  const [quantity, setQuantity] = useState<number | string>(1);
+  const [quantity, setQuantity] = useState<Num>(1);
   const [servingUnit, setServingUnit] = useState('porsi');
-  const [weightGrams, setWeightGrams] = useState<number | string | undefined>(undefined);
-  const [caloriesKcal, setCaloriesKcal] = useState<number | string>(0);
-  const [proteinG, setProteinG] = useState<number | string>(0);
-  const [carbsG, setCarbsG] = useState<number | string>(0);
-  const [fatG, setFatG] = useState<number | string>(0);
-  const [notes, setNotes] = useState('');
+  const [calories, setCalories] = useState<Num>('');
+  const [protein, setProtein] = useState<Num>('');
+  const [carbs, setCarbs] = useState<Num>('');
+  const [fat, setFat] = useState<Num>('');
   const [saveToFavorites, setSaveToFavorites] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  // Reset or fill form on open or editingEntry change
   useEffect(() => {
-    if (editingEntry) {
-      setMealType(editingEntry.mealType);
-      setFoodName(editingEntry.foodName);
-      setQuantity(editingEntry.quantity);
-      setServingUnit(editingEntry.servingUnit);
-      setWeightGrams(editingEntry.weightGrams);
-      setCaloriesKcal(editingEntry.caloriesKcal);
-      setProteinG(editingEntry.proteinG);
-      setCarbsG(editingEntry.carbsG);
-      setFatG(editingEntry.fatG);
-      setNotes(editingEntry.notes ?? '');
-      setSaveToFavorites(false);
-    } else {
-      setMealType(defaultMealType);
-      setFoodName('');
-      setQuantity(1);
-      setServingUnit('porsi');
-      setWeightGrams(undefined);
-      setCaloriesKcal(0);
-      setProteinG(0);
-      setCarbsG(0);
-      setFatG(0);
-      setNotes('');
-      setSaveToFavorites(false);
-    }
+    if (!isOpen) return;
+    const e = editingEntry;
+    setMealType(e?.mealType ?? defaultMealType);
+    setFoodName(e?.foodName ?? initialName);
+    setQuantity(e?.quantity ?? 1);
+    setServingUnit(e?.servingUnit ?? 'porsi');
+    setCalories(e?.caloriesKcal ?? '');
+    setProtein(e?.proteinG ?? '');
+    setCarbs(e?.carbsG ?? '');
+    setFat(e?.fatG ?? '');
+    setSaveToFavorites(false);
     setErrors({});
-  }, [isOpen, editingEntry, defaultMealType]);
+  }, [isOpen, editingEntry, defaultMealType, initialName]);
 
-  // Handle picking from saved foods
-  const handleSelectSavedFood = (foodId: string) => {
-    const item = savedFoods.find(f => f.id === foodId);
-    if (!item) return;
+  const macroKcal = Math.round((Number(protein) || 0) * 4 + (Number(carbs) || 0) * 4 + (Number(fat) || 0) * 9);
 
-    setFoodName(item.foodName);
-    setQuantity(item.defaultQuantity);
-    setServingUnit(item.servingUnit);
-    setCaloriesKcal(item.caloriesKcal);
-    setProteinG(item.proteinG);
-    setCarbsG(item.carbsG);
-    setFatG(item.fatG);
-  };
+  const handleSubmit = (ev: React.FormEvent) => {
+    ev.preventDefault();
+    const next: Record<string, string> = {};
+    if (!foodName.trim()) next.foodName = 'Nama makanan wajib diisi';
+    if (!(Number(quantity) > 0)) next.quantity = 'Harus lebih dari 0';
+    if (!servingUnit.trim()) next.servingUnit = 'Satuan wajib diisi';
+    if (calories === '' && macroKcal === 0) next.calories = 'Isi kalori, atau isi makro lalu hitung otomatis';
+    if (Number(calories) < 0) next.calories = 'Tidak boleh negatif';
+    setErrors(next);
+    if (Object.keys(next).length) return;
 
-  // Helper to calculate calories from macros: (P*4 + C*4 + F*9)
-  const handleAutoCalcCalories = () => {
-    const p = Number(proteinG) || 0;
-    const c = Number(carbsG) || 0;
-    const f = Number(fatG) || 0;
-    const calc = Math.round(p * 4 + c * 4 + f * 9);
-    setCaloriesKcal(calc);
-  };
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const newErrors: Record<string, string> = {};
-
-    if (!foodName.trim()) {
-      newErrors.foodName = 'Nama makanan wajib diisi';
-    }
-    if (Number(quantity) <= 0) {
-      newErrors.quantity = 'Jumlah harus lebih dari 0';
-    }
-    if (!servingUnit.trim()) {
-      newErrors.servingUnit = 'Satuan wajib diisi';
-    }
-    if (Number(caloriesKcal) < 0) {
-      newErrors.caloriesKcal = 'Kalori tidak boleh negatif';
-    }
-
-    if (Object.keys(newErrors).length > 0) {
-      setErrors(newErrors);
-      return;
-    }
-
-    onSave(
+    onSubmit(
       {
-        consumptionDate,
+        consumptionDate: editingEntry?.consumptionDate ?? consumptionDate,
         mealType,
         foodName: foodName.trim(),
         quantity: Number(quantity),
         servingUnit: servingUnit.trim(),
-        weightGrams: weightGrams ? Number(weightGrams) : undefined,
-        caloriesKcal: Number(caloriesKcal),
-        proteinG: Number(proteinG),
-        carbsG: Number(carbsG),
-        fatG: Number(fatG),
-        source: editingEntry ? editingEntry.source : 'manual',
-        aiEstimated: editingEntry ? editingEntry.aiEstimated : false,
+        weightGrams: editingEntry?.weightGrams,
+        caloriesKcal: calories === '' ? macroKcal : Math.round(Number(calories)),
+        proteinG: Number(protein) || 0,
+        carbsG: Number(carbs) || 0,
+        fatG: Number(fat) || 0,
+        source: editingEntry?.source ?? 'manual',
+        aiEstimated: editingEntry?.aiEstimated ?? false,
         estimationNotes: editingEntry?.estimationNotes,
-        notes: notes.trim() ? notes.trim() : undefined,
+        notes: editingEntry?.notes,
       },
-      saveToFavorites,
+      { saveToFavorites },
     );
-
-    onClose();
   };
 
-  const mealTypes: MealType[] = ['breakfast', 'lunch', 'dinner', 'snack'];
+  const isEdit = Boolean(editingEntry);
 
   return (
     <Dialog
       isOpen={isOpen}
       onClose={onClose}
-      title={editingEntry ? 'Ubah Catatan Makanan' : 'Catat Makanan Baru'}
-      description="Masukkan detail makanan dan nilai nutrisi yang dikonsumsi"
-      maxWidth="md"
+      onBack={isEdit ? undefined : onBack}
+      title={isEdit ? 'Ubah catatan' : 'Input manual'}
+      description={isEdit ? editingEntry?.foodName : 'Masukkan nama dan nilai gizi makanan'}
+      size="lg"
+      layer={isEdit ? 'top' : 'base'}
+      footer={
+        <>
+          {isEdit && onDelete && editingEntry && (
+            <Button
+              variant="ghost"
+              className="text-danger hover:bg-danger-soft hover:text-danger sm:mr-auto"
+              leftIcon={<Trash2 className="h-4 w-4" />}
+              onClick={() => onDelete(editingEntry)}
+            >
+              Hapus
+            </Button>
+          )}
+          <Button variant="ghost" onClick={onClose} className="hidden sm:inline-flex">
+            Batal
+          </Button>
+          <Button type="submit" form="food-entry-form">
+            {isEdit ? 'Simpan perubahan' : 'Simpan catatan'}
+          </Button>
+        </>
+      }
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
-        {/* Meal Type Buttons */}
-        <div>
-          <label className="mb-1.5 block text-xs font-semibold text-text-secondary">
-            Waktu Makan
-          </label>
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {mealTypes.map(type => (
-              <button
-                type="button"
-                key={type}
-                onClick={() => setMealType(type)}
-                className={`rounded-xl border py-2 px-3 text-xs font-semibold transition-all ${
-                  mealType === type
-                    ? 'border-accent bg-accent/15 text-accent'
-                    : 'border-border bg-surface-elevated text-text-secondary hover:border-border/80 hover:text-text-primary'
-                }`}
-              >
-                {MEAL_TYPE_LABELS[type]}
-              </button>
-            ))}
-          </div>
-        </div>
+      <form id="food-entry-form" onSubmit={handleSubmit} className="space-y-5" noValidate>
+        <fieldset>
+          <legend className="mb-2 text-label font-semibold text-ink-soft">Waktu makan</legend>
+          <ChipGroup
+            label="Waktu makan"
+            value={mealType}
+            onChange={setMealType}
+            columns={4}
+            options={MEAL_ORDER.map((m) => ({ value: m, label: MEAL_META[m].short }))}
+          />
+        </fieldset>
 
-        {/* Quick Pick from Saved Foods */}
-        {!editingEntry && savedFoods.length > 0 && (
-          <div className="rounded-xl border border-border/80 bg-surface-elevated/40 p-3">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-text-muted mb-2">
-              <Bookmark className="h-3.5 w-3.5 text-accent" />
-              <span>Pilih Cepat dari Makanan Tersimpan:</span>
-            </div>
-            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-              {savedFoods.map(f => (
-                <button
-                  type="button"
-                  key={f.id}
-                  onClick={() => handleSelectSavedFood(f.id)}
-                  className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs text-text-secondary hover:border-accent hover:text-accent transition-colors"
-                >
-                  {f.foodName}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Food Name */}
         <Input
-          label="Nama Makanan"
-          placeholder="Contoh: Dada Ayam Panggang, Nasi Putih..."
+          label="Nama makanan"
+          placeholder="mis. Nasi goreng ayam"
           value={foodName}
-          onChange={e => setFoodName(e.target.value)}
+          onChange={(e) => setFoodName(e.target.value)}
           error={errors.foodName}
+          autoComplete="off"
           required
         />
 
-        {/* Quantity & Serving Unit */}
         <div className="grid grid-cols-2 gap-3">
-          <NumberInput
-            label="Jumlah"
-            min={0.1}
-            step={0.5}
-            value={quantity}
-            onChange={val => setQuantity(val)}
-            error={errors.quantity}
-            required
-          />
-
+          <NumberInput label="Jumlah" min={0.1} step={0.5} value={quantity} onChange={setQuantity} error={errors.quantity} required />
           <Input
-            label="Satuan Porsi"
-            placeholder="porsi, gram, butir..."
+            label="Satuan"
+            placeholder="porsi, gram, butir"
             value={servingUnit}
-            onChange={e => setServingUnit(e.target.value)}
+            onChange={(e) => setServingUnit(e.target.value)}
             error={errors.servingUnit}
             required
           />
         </div>
 
-        {/* Macros & Calories Grid */}
-        <div className="rounded-xl border border-border bg-surface-elevated/60 p-3.5">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-text-primary">
-              Kandungan Nutrisi
-            </span>
-            <button
-              type="button"
-              onClick={handleAutoCalcCalories}
-              className="flex items-center gap-1 text-[11px] font-semibold text-accent hover:underline"
-              title="Hitung kalori otomatis dari Protein, Karbo, dan Lemak"
-            >
-              <Calculator className="h-3 w-3" />
-              Hitung Kalori dari Makro
-            </button>
+        <section className="rounded-2xl bg-surface-muted p-4" aria-labelledby="nutri-heading">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h3 id="nutri-heading" className="text-sm font-bold text-ink">
+              Nilai gizi <span className="font-medium text-ink-muted">(total untuk jumlah di atas)</span>
+            </h3>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-3 gap-3">
+            <NumberInput label="Protein" unit="g" min={0} step={0.5} value={protein} onChange={setProtein} />
+            <NumberInput label="Karbo" unit="g" min={0} step={0.5} value={carbs} onChange={setCarbs} />
+            <NumberInput label="Lemak" unit="g" min={0} step={0.5} value={fat} onChange={setFat} />
+          </div>
+
+          <div className="mt-3 flex items-end gap-2">
             <NumberInput
-              label="Kalori (kcal)"
+              label="Kalori"
+              unit="kcal"
               min={0}
               step={1}
-              value={caloriesKcal}
-              onChange={val => setCaloriesKcal(val)}
-              error={errors.caloriesKcal}
+              value={calories}
+              onChange={setCalories}
+              error={errors.calories}
+              wrapperClassName="flex-1"
               required
             />
-
-            <NumberInput
-              label="Protein (g)"
-              min={0}
-              step={0.5}
-              value={proteinG}
-              onChange={val => setProteinG(val)}
-            />
-
-            <NumberInput
-              label="Karbohidrat (g)"
-              min={0}
-              step={0.5}
-              value={carbsG}
-              onChange={val => setCarbsG(val)}
-            />
-
-            <NumberInput
-              label="Lemak (g)"
-              min={0}
-              step={0.5}
-              value={fatG}
-              onChange={val => setFatG(val)}
-            />
+            <Button
+              variant="outline"
+              size="md"
+              className="mb-[1px] h-12 shrink-0"
+              onClick={() => setCalories(macroKcal)}
+              disabled={macroKcal === 0}
+              leftIcon={<Calculator className="h-4 w-4" />}
+              title="Protein×4 + Karbo×4 + Lemak×9"
+            >
+              <span className="hidden sm:inline">Hitung dari makro</span>
+              <span className="sm:hidden">Hitung</span>
+            </Button>
           </div>
-        </div>
+          {macroKcal > 0 && (
+            <p className="mt-2 text-label text-ink-muted">
+              Dari makro: <span className="tabular font-semibold text-ink-soft">{macroKcal} kcal</span>
+            </p>
+          )}
+        </section>
 
-        {/* Save to Favorites Checkbox */}
-        {!editingEntry && (
-          <label className="flex items-center gap-2 text-xs text-text-secondary cursor-pointer pt-1">
+        {!isEdit && (
+          <label className="flex cursor-pointer items-start gap-3 rounded-xl p-1">
             <input
               type="checkbox"
               checked={saveToFavorites}
-              onChange={e => setSaveToFavorites(e.target.checked)}
-              className="h-4 w-4 rounded border-border bg-surface-elevated text-accent focus:ring-accent"
+              onChange={(e) => setSaveToFavorites(e.target.checked)}
+              className="mt-0.5 h-5 w-5 shrink-0 cursor-pointer rounded accent-primary"
             />
-            <span>Simpan makanan ini ke daftar &quot;Makanan Tersimpan&quot; saya</span>
+            <span className="text-sm text-ink-soft">
+              <span className="font-semibold text-ink">Simpan ke Makanan Saya</span>
+              <span className="block text-caption text-ink-muted">Agar bisa dicatat lagi dengan satu ketukan.</span>
+            </span>
           </label>
         )}
-
-        {/* Footer Buttons */}
-        <div className="flex justify-end gap-2.5 pt-3 border-t border-border">
-          <Button type="button" variant="ghost" onClick={onClose}>
-            Batal
-          </Button>
-          <Button type="submit" variant="primary">
-            {editingEntry ? 'Perbarui Catatan' : 'Simpan ke Buku Harian'}
-          </Button>
-        </div>
       </form>
     </Dialog>
   );

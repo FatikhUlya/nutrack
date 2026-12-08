@@ -1,56 +1,42 @@
 ﻿'use client';
 
-import { useState, useRef, useEffect, useCallback } from 'react';
-import {
-  X,
-  Zap,
-  Camera,
-  RefreshCw,
-  Image as ImageIcon,
-  CheckCircle2,
-  AlertCircle,
-  Sparkles,
-  ChevronDown,
-  Plus,
-  Minus,
-} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, Camera, Check, Image as ImageIcon, RefreshCw, RotateCcw, Sparkles, X, Zap } from 'lucide-react';
+import { Button, IconButton } from '@/components/ui/Button';
+import { Badge, type BadgeTone } from '@/components/ui/Badge';
+import { ChipGroup } from '@/components/ui/SegmentedControl';
+import { Stepper } from '@/components/ui/Stepper';
 import { FoodIllustration } from '@/components/ui/FoodIllustration';
-import type { FoodScanItem, FoodScanAnalysis, MealType, CreateFoodEntryInput } from '@/types';
-import { MEAL_TYPE_LABELS } from '@/types';
+import { MEAL_META, MEAL_ORDER } from '@/lib/meals';
+import { cn, formatNumber } from '@/lib/utils';
+import type { CreateFoodEntryInput, FoodScanAnalysis, FoodScanItem, MealType } from '@/types';
 
 interface FoodScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
   consumptionDate: string;
-  defaultMealType?: MealType;
+  defaultMealType: MealType;
   onSaveItems: (items: CreateFoodEntryInput[]) => void;
 }
 
 type ScanState = 'camera' | 'analyzing' | 'result';
 
-function calculateNutritionScore(item: FoodScanItem): {
-  grade: 'A' | 'B' | 'C' | 'D';
-  color: string;
-  description: string;
-} {
-  const { caloriesKcal, proteinGrams, fatGrams } = item;
-  const proteinRatio = (proteinGrams * 4) / Math.max(1, caloriesKcal);
-  const fatRatio = (fatGrams * 9) / Math.max(1, caloriesKcal);
-
-  if (proteinRatio >= 0.3 && fatRatio <= 0.3)
-    return { grade: 'A', color: '#22C55E', description: 'Sangat bergizi! Kaya protein berkualitas tinggi dan rendah lemak jenuh.' };
-  if (proteinRatio >= 0.2 || (fatRatio <= 0.35 && caloriesKcal <= 500))
-    return { grade: 'B', color: '#10B981', description: 'Sehat jika dikonsumsi seimbang. Mengandung makronutrien esensial.' };
-  if (fatRatio <= 0.5)
-    return { grade: 'C', color: '#F59E0B', description: 'Netral dengan nutrisi esensial namun ada lemak/gula yang cukup. Nikmati dengan porsi wajar.' };
-  return { grade: 'D', color: '#EF4444', description: 'Tinggi kalori atau lemak jenuh. Perhatikan asupan makanan lain hari ini.' };
+/** Rough quality hint from macro ratios — shown as guidance, not a verdict. */
+function nutritionScore(item: FoodScanItem): { grade: 'A' | 'B' | 'C' | 'D'; tone: BadgeTone; text: string } {
+  const proteinRatio = (item.proteinGrams * 4) / Math.max(1, item.caloriesKcal);
+  const fatRatio = (item.fatGrams * 9) / Math.max(1, item.caloriesKcal);
+  if (proteinRatio >= 0.3 && fatRatio <= 0.3) return { grade: 'A', tone: 'success', text: 'Kaya protein, rendah lemak' };
+  if (proteinRatio >= 0.2 || (fatRatio <= 0.35 && item.caloriesKcal <= 500))
+    return { grade: 'B', tone: 'success', text: 'Cukup seimbang' };
+  if (fatRatio <= 0.5) return { grade: 'C', tone: 'warning', text: 'Nikmati dengan porsi wajar' };
+  return { grade: 'D', tone: 'danger', text: 'Tinggi kalori/lemak' };
 }
 
 export function FoodScannerModal({
   isOpen,
   onClose,
   consumptionDate,
-  defaultMealType = 'lunch',
+  defaultMealType,
   onSaveItems,
 }: FoodScannerModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -64,17 +50,15 @@ export function FoodScannerModal({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraPermissionDenied, setCameraPermissionDenied] = useState(false);
-  const [analysisStep, setAnalysisStep] = useState<string>('Memindai makanan...');
   const [error, setError] = useState<string | null>(null);
   const [analysisResult, setAnalysisResult] = useState<FoodScanAnalysis | null>(null);
   const [selectedMealType, setSelectedMealType] = useState<MealType>(defaultMealType);
   const [modelUsed, setModelUsed] = useState<string | null>(null);
   const [isDemoMode, setIsDemoMode] = useState(false);
-  const [itemMultipliers, setItemMultipliers] = useState<Record<number, number>>({});
-  const [portionMultiplier, setPortionMultiplier] = useState<number>(1.0);
-  const [servingUnit, setServingUnit] = useState<string>('porsi (100g)');
-  const [activeItemIndex, setActiveItemIndex] = useState<number>(0);
+  const [portions, setPortions] = useState<number[]>([]);
+  const [included, setIncluded] = useState<boolean[]>([]);
 
+  // ── Camera (unchanged behaviour) ──────────────────────────────────────────
   const stopCameraStream = useCallback(() => {
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -84,8 +68,7 @@ export function FoodScannerModal({
   }, []);
 
   const applyTorch = useCallback(async (enabled: boolean) => {
-    if (!mediaStreamRef.current) return;
-    const track = mediaStreamRef.current.getVideoTracks()[0];
+    const track = mediaStreamRef.current?.getVideoTracks()[0];
     if (!track) return;
     try {
       await (track as any).applyConstraints({ advanced: [{ torch: enabled }] });
@@ -115,9 +98,7 @@ export function FoodScannerModal({
       }
     } catch (err) {
       const name = err instanceof Error ? err.name : '';
-      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-        setCameraPermissionDenied(true);
-      }
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') setCameraPermissionDenied(true);
       setCameraActive(false);
     }
   }, [isOpen, facingMode, stopCameraStream]);
@@ -128,25 +109,61 @@ export function FoodScannerModal({
       setError(null);
       setCapturedImage(null);
       setAnalysisResult(null);
-      setPortionMultiplier(1.0);
+      setSelectedMealType(defaultMealType);
       startCameraStream();
     } else {
       stopCameraStream();
       setFlashEnabled(false);
     }
     return () => stopCameraStream();
-  }, [isOpen, startCameraStream, stopCameraStream]);
+  }, [isOpen, startCameraStream, stopCameraStream, defaultMealType]);
 
   useEffect(() => {
     applyTorch(flashEnabled);
   }, [flashEnabled, applyTorch]);
 
-  const handleToggleCamera = () => setFacingMode((p) => (p === 'environment' ? 'user' : 'environment'));
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && handleClose();
+    document.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
+  const analyzeCapturedImage = async (dataUrl: string) => {
+    setScanState('analyzing');
+    setError(null);
+    try {
+      const response = await fetch('/api/scan-food', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image: dataUrl }),
+      });
+      const data = await response.json();
+      if (!data.success) throw new Error(data.error || 'Gagal menganalisis foto makanan.');
+      const analysis: FoodScanAnalysis = data.analysis;
+      if (!analysis?.items?.length) throw new Error('Tidak ada makanan yang terdeteksi. Coba foto lebih dekat dengan cahaya cukup.');
+      setAnalysisResult(analysis);
+      setPortions(analysis.items.map(() => 1));
+      setIncluded(analysis.items.map(() => true));
+      setIsDemoMode(Boolean(data.isDemo));
+      setModelUsed(data.modelUsed ?? null);
+      setScanState('result');
+    } catch (err: any) {
+      setError(err.message || 'Terjadi kesalahan saat memproses gambar.');
+      setScanState('camera');
+      startCameraStream();
+    }
+  };
 
   const handleCapturePhoto = () => {
-    if (videoRef.current && canvasRef.current && cameraActive) {
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (video && canvas && cameraActive) {
       canvas.width = video.videoWidth || 1280;
       canvas.height = video.videoHeight || 720;
       const ctx = canvas.getContext('2d');
@@ -180,38 +197,11 @@ export function FoodScannerModal({
     e.target.value = '';
   };
 
-  const analyzeCapturedImage = async (dataUrl: string) => {
-    setScanState('analyzing');
-    setError(null);
-    setAnalysisStep('Menghubungkan ke Gemini AI...');
-    try {
-      const response = await fetch('/api/scan-food', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image: dataUrl }),
-      });
-      const data = await response.json();
-      if (!data.success) throw new Error(data.error || 'Gagal menganalisis foto makanan.');
-      setAnalysisResult(data.analysis);
-      setIsDemoMode(Boolean(data.isDemo));
-      if (data.modelUsed) setModelUsed(data.modelUsed);
-      setPortionMultiplier(1.0);
-      setActiveItemIndex(0);
-      if (data.analysis.items?.[0]) setServingUnit(data.analysis.items[0].servingDescription || 'porsi (100g)');
-      setScanState('result');
-    } catch (err: any) {
-      setError(err.message || 'Terjadi kesalahan saat memproses gambar.');
-      setScanState('camera');
-      startCameraStream();
-    }
-  };
-
   const handleRetake = () => {
     setScanState('camera');
     setCapturedImage(null);
     setAnalysisResult(null);
     setError(null);
-    setPortionMultiplier(1.0);
     startCameraStream();
   };
 
@@ -220,12 +210,23 @@ export function FoodScannerModal({
     onClose();
   };
 
+  const items = analysisResult?.items ?? [];
+  const chosen = items.map((item, i) => ({ item, i, mult: portions[i] ?? 1 })).filter(({ i }) => included[i]);
+  const total = chosen.reduce(
+    (acc, { item, mult }) => ({
+      kcal: acc.kcal + item.caloriesKcal * mult,
+      p: acc.p + item.proteinGrams * mult,
+      c: acc.c + item.carbsGrams * mult,
+      f: acc.f + item.fatGrams * mult,
+    }),
+    { kcal: 0, p: 0, c: 0, f: 0 },
+  );
+
   const handleConfirmSave = () => {
-    if (!analysisResult?.items.length) return;
-    const entriesToSave: CreateFoodEntryInput[] = analysisResult.items.map((item, idx) => {
-      const mult = itemMultipliers[idx] ?? portionMultiplier;
-      return {
-        consumptionDate: consumptionDate || new Date().toISOString().split('T')[0],
+    if (!chosen.length) return;
+    onSaveItems(
+      chosen.map(({ item, mult }) => ({
+        consumptionDate,
         mealType: selectedMealType,
         foodName: item.name,
         quantity: Math.max(0.1, Number(mult.toFixed(1))),
@@ -239,364 +240,284 @@ export function FoodScannerModal({
         source: 'scanner',
         aiEstimated: true,
         estimationNotes: item.estimationNotes,
-      };
-    });
-    onSaveItems(entriesToSave);
+      })),
+    );
     handleClose();
   };
 
   if (!isOpen) return null;
 
-  const currentItem = analysisResult?.items?.[activeItemIndex] ?? analysisResult?.items?.[0];
-  const nutritionScore = currentItem ? calculateNutritionScore(currentItem) : null;
-  const activeMultiplier = itemMultipliers[activeItemIndex] ?? portionMultiplier;
-  const activeCalories = currentItem ? Math.round(currentItem.caloriesKcal * activeMultiplier) : 0;
-  const activeProtein = currentItem ? Math.round(currentItem.proteinGrams * activeMultiplier) : 0;
-  const activeCarbs = currentItem ? Math.round(currentItem.carbsGrams * activeMultiplier) : 0;
-  const activeFat = currentItem ? Math.round(currentItem.fatGrams * activeMultiplier) : 0;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-md p-0 sm:p-4 animate-fade-in">
+    <div
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-ink/40 backdrop-blur-[3px] sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Scan makanan dengan AI"
+    >
       <canvas ref={canvasRef} className="hidden" />
       <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
 
-      <div className="relative w-full h-full sm:h-auto sm:max-h-[92vh] sm:max-w-md sm:rounded-3xl overflow-hidden bg-black flex flex-col shadow-2xl border border-white/10">
-
-        {/* VIEW 1: CAMERA */}
+      <div className="relative flex h-[100dvh] w-full flex-col overflow-hidden bg-surface shadow-modal sm:h-[min(860px,92dvh)] sm:max-w-md sm:rounded-3xl">
+        {/* ── VIEW 1: CAMERA ─────────────────────────────────────────────── */}
         {scanState === 'camera' && (
-          <div className="relative flex-1 flex flex-col bg-black overflow-hidden" style={{ minHeight: '100dvh' }}>
-
-            {/* Live video */}
+          <div className="relative flex flex-1 flex-col overflow-hidden bg-night">
             <video
               ref={videoRef}
               autoPlay
               playsInline
               muted
-              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-500 ${cameraActive ? 'opacity-100' : 'opacity-0'}`}
+              className={cn('absolute inset-0 h-full w-full object-cover transition-opacity duration-500', cameraActive ? 'opacity-100' : 'opacity-0')}
             />
 
-            {/* No-camera fallback */}
             {!cameraActive && (
-              <div className="absolute inset-0 bg-gradient-to-b from-[#0D1F0D] via-[#111] to-[#0A120A] flex flex-col items-center justify-center gap-3 p-8 text-center">
-                <div className="w-20 h-20 rounded-full bg-accent/15 border border-accent/30 flex items-center justify-center text-accent animate-pulse">
-                  <Camera className="h-9 w-9" />
-                </div>
+              <div className="ambient-strong grain absolute inset-0 flex flex-col items-center justify-center gap-3 p-8 text-center">
+                <span className="flex h-16 w-16 items-center justify-center rounded-full bg-surface text-primary shadow-raised">
+                  <Camera className="h-7 w-7" />
+                </span>
                 {cameraPermissionDenied ? (
                   <>
-                    <h3 className="text-white font-bold text-base mt-2">Izin Kamera Diperlukan</h3>
-                    <p className="text-white/50 text-xs max-w-xs leading-relaxed">
-                      Aktifkan izin kamera di pengaturan browser, atau gunakan tombol galeri di bawah.
+                    <h3 className="mt-2 text-h3 font-bold text-ink">Kamera tidak bisa diakses</h3>
+                    <p className="max-w-xs text-caption text-ink-soft">
+                      Izinkan kamera di pengaturan browser, atau pilih foto makanan dari galeri.
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="mt-3 flex items-center gap-2 px-5 py-2.5 rounded-full bg-accent text-white text-sm font-bold active:scale-95 transition-all"
-                    >
-                      <ImageIcon className="h-4 w-4" />
-                      Buka Galeri
-                    </button>
+                    <Button className="mt-2" leftIcon={<ImageIcon className="h-4 w-4" />} onClick={() => fileInputRef.current?.click()}>
+                      Pilih dari galeri
+                    </Button>
                   </>
                 ) : (
                   <>
-                    <h3 className="text-white font-bold text-base mt-2">Memulai Kamera...</h3>
-                    <p className="text-white/40 text-xs">Pastikan izin kamera sudah diaktifkan</p>
+                    <h3 className="mt-2 text-h3 font-bold text-ink">Menyiapkan kamera…</h3>
+                    <p className="text-caption text-ink-soft">Pastikan izin kamera sudah diberikan.</p>
                   </>
                 )}
               </div>
             )}
 
-            {/* Floating Header */}
-            <div
-              className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-5 pt-12 pb-6"
-              style={{ background: 'linear-gradient(to bottom, rgba(0,0,0,0.6) 0%, transparent 100%)' }}
-            >
-              <button
-                type="button"
-                onClick={handleClose}
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-black/40 text-white backdrop-blur-sm border border-white/15 hover:bg-black/60 active:scale-95 transition-all"
-                aria-label="Tutup"
-              >
+            {/* Header */}
+            <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/55 to-transparent px-5 pb-8 pt-[max(1.25rem,env(safe-area-inset-top))]">
+              <IconButton label="Tutup" onClick={handleClose} className="bg-black/35 text-white backdrop-blur-md hover:bg-black/55 hover:text-white">
                 <X className="h-5 w-5" />
-              </button>
-              <button
-                type="button"
+              </IconButton>
+              <span className="rounded-full bg-black/35 px-3 py-1.5 text-caption font-semibold text-white backdrop-blur-md">
+                {MEAL_META[selectedMealType].label}
+              </span>
+              <IconButton
+                label={flashEnabled ? 'Matikan lampu' : 'Nyalakan lampu'}
                 onClick={() => setFlashEnabled((f) => !f)}
-                className={`flex h-10 px-4 items-center gap-2 rounded-full backdrop-blur-sm border transition-all active:scale-95 ${
-                  flashEnabled
-                    ? 'bg-yellow-400 text-black border-yellow-300 shadow-[0_0_14px_rgba(250,204,21,0.7)]'
-                    : 'bg-black/40 text-white border-white/15 hover:bg-black/60'
-                }`}
-                aria-label="Toggle Flash"
+                aria-pressed={flashEnabled}
+                className={cn(
+                  'backdrop-blur-md',
+                  flashEnabled ? 'bg-white text-primary hover:bg-white' : 'bg-black/35 text-white hover:bg-black/55 hover:text-white',
+                )}
               >
-                <Zap className="h-4 w-4" fill={flashEnabled ? 'currentColor' : 'none'} />
-                <span className="text-xs font-bold">A</span>
-              </button>
+                <Zap className="h-5 w-5" fill={flashEnabled ? 'currentColor' : 'none'} />
+              </IconButton>
             </div>
 
-            {/* Viewfinder overlay */}
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
-              <div className="relative w-64 h-64 sm:w-72 sm:h-72">
-                <div className="absolute top-0 left-0 w-7 h-7 border-t-[3px] border-l-[3px] border-accent rounded-tl-lg" />
-                <div className="absolute top-0 right-0 w-7 h-7 border-t-[3px] border-r-[3px] border-accent rounded-tr-lg" />
-                <div className="absolute bottom-0 left-0 w-7 h-7 border-b-[3px] border-l-[3px] border-accent rounded-bl-lg" />
-                <div className="absolute bottom-0 right-0 w-7 h-7 border-b-[3px] border-r-[3px] border-accent rounded-br-lg" />
-                <div className="absolute inset-4 grid grid-cols-3 grid-rows-3 opacity-20">
-                  {Array.from({ length: 9 }).map((_, i) => (
-                    <div key={i} className="border border-white" />
+            {/* Viewfinder */}
+            {cameraActive && (
+              <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-4">
+                <div className="relative h-64 w-64 sm:h-72 sm:w-72">
+                  {['left-0 top-0 border-l-[3px] border-t-[3px] rounded-tl-2xl', 'right-0 top-0 border-r-[3px] border-t-[3px] rounded-tr-2xl', 'bottom-0 left-0 border-b-[3px] border-l-[3px] rounded-bl-2xl', 'bottom-0 right-0 border-b-[3px] border-r-[3px] rounded-br-2xl'].map((c) => (
+                    <span key={c} className={cn('absolute h-9 w-9 border-primary-soft', c)} />
                   ))}
                 </div>
-                {cameraActive && (
-                  <div
-                    className="absolute left-4 right-4 h-px bg-gradient-to-r from-transparent via-accent to-transparent opacity-80 animate-pulse"
-                    style={{ top: '50%' }}
-                  />
-                )}
+                <p className="rounded-full bg-black/35 px-3 py-1.5 text-caption font-medium text-white backdrop-blur-md">
+                  Arahkan ke piring, lalu ketuk tombol foto
+                </p>
               </div>
-            </div>
+            )}
 
-            {/* Error banner */}
             {error && (
-              <div
-                className="absolute z-20 left-4 right-4 rounded-xl bg-red-600/90 text-white p-3 text-xs flex items-center gap-2 backdrop-blur-md border border-red-400/30"
-                style={{ bottom: '7rem' }}
-              >
-                <AlertCircle className="h-4 w-4 shrink-0" />
+              <div className="absolute inset-x-4 bottom-36 z-20 flex items-start gap-2 rounded-xl bg-surface p-3 text-caption text-danger shadow-raised" role="alert">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{error}</span>
               </div>
             )}
 
-            {/* Floating Footer */}
-            <div
-              className="absolute bottom-0 left-0 right-0 z-20 flex items-center justify-between px-8 pb-10 pt-8"
-              style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.65) 0%, transparent 100%)' }}
-            >
-              {/* Gallery */}
+            {/* Controls */}
+            <div className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-between bg-gradient-to-t from-black/60 to-transparent px-8 pb-[max(2rem,env(safe-area-inset-bottom))] pt-10">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/15 backdrop-blur-md border border-white/25 text-white hover:bg-white/25 active:scale-95 transition-all"
-                aria-label="Pilih dari Galeri"
+                className="flex h-14 w-14 flex-col items-center justify-center rounded-2xl bg-white/15 text-white backdrop-blur-md transition hover:bg-white/25 active:scale-95"
+                aria-label="Pilih dari galeri"
               >
                 <ImageIcon className="h-6 w-6" />
               </button>
-
-              {/* Shutter */}
               <button
                 type="button"
                 onClick={handleCapturePhoto}
-                className="flex h-20 w-20 items-center justify-center rounded-full transition-all active:scale-90 hover:scale-105"
-                aria-label="Ambil Foto"
+                className="flex h-20 w-20 items-center justify-center rounded-full border-[3px] border-white/85 p-1.5 transition active:scale-90"
+                aria-label="Ambil foto"
               >
-                <div className="w-full h-full rounded-full border-[3px] border-white/80 p-1.5 flex items-center justify-center shadow-[0_0_20px_rgba(255,255,255,0.25)]">
-                  <div className="w-full h-full rounded-full bg-white shadow-inner" />
-                </div>
+                <span className="h-full w-full rounded-full bg-white" />
               </button>
-
-              {/* Flip camera */}
               <button
                 type="button"
-                onClick={handleToggleCamera}
-                className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/15 backdrop-blur-md border border-white/25 text-white hover:bg-white/25 active:scale-95 transition-all"
-                aria-label="Ganti Kamera"
+                onClick={() => setFacingMode((p) => (p === 'environment' ? 'user' : 'environment'))}
+                className="flex h-14 w-14 items-center justify-center rounded-2xl bg-white/15 text-white backdrop-blur-md transition hover:bg-white/25 active:scale-95"
+                aria-label="Ganti kamera"
               >
                 <RefreshCw className="h-5 w-5" />
               </button>
             </div>
-
           </div>
         )}
 
-        {/* VIEW 2: ANALYZING */}
+        {/* ── VIEW 2: ANALYZING ──────────────────────────────────────────── */}
         {scanState === 'analyzing' && (
-          <div className="relative flex-1 flex flex-col bg-black min-h-[580px]">
-            <div className="relative flex-1 overflow-hidden flex items-center justify-center">
+          <div className="ambient-strong grain flex flex-1 flex-col items-center justify-center gap-6 p-8 text-center" aria-live="polite">
+            <div className="relative flex h-44 w-44 items-center justify-center">
+              <span className="absolute inset-0 animate-breathe rounded-full bg-primary-soft/30 blur-2xl" />
               {capturedImage ? (
-                <img src={capturedImage} alt="Captured food" className="w-full h-full object-cover filter brightness-75" />
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={capturedImage} alt="" className="relative h-36 w-36 rounded-full border-4 border-white object-cover shadow-raised" />
               ) : (
-                <div className="w-full h-full bg-[#1C261C] flex items-center justify-center">
-                  <FoodIllustration type="burger" size={140} />
+                <span className="orb relative h-32 w-32 animate-breathe" />
+              )}
+              <span className="orb absolute -bottom-1 -right-1 h-12 w-12 animate-spin-slow border-4 border-white" />
+            </div>
+            <div>
+              <h3 className="text-h2 font-bold text-ink">Menganalisis makanan…</h3>
+              <p className="mt-1 text-caption text-ink-soft">AI sedang mengenali isi piring dan memperkirakan gizinya.</p>
+            </div>
+          </div>
+        )}
+
+        {/* ── VIEW 3: RESULT ─────────────────────────────────────────────── */}
+        {scanState === 'result' && analysisResult && (
+          <>
+            <header className="flex items-center gap-3 px-5 pb-3 pt-[max(1.25rem,env(safe-area-inset-top))] sm:px-6 sm:pt-5">
+              <div className="min-w-0 flex-1">
+                <h2 className="text-h2 font-bold text-ink">Hasil scan</h2>
+                <p className="flex items-center gap-1 text-caption text-ink-muted">
+                  <Sparkles className="h-3.5 w-3.5 text-primary" />
+                  {items.length} makanan terdeteksi{modelUsed ? ` · ${modelUsed}` : ''}
+                </p>
+              </div>
+              <IconButton label="Tutup" size="sm" onClick={handleClose}>
+                <X className="h-5 w-5" />
+              </IconButton>
+            </header>
+
+            <div className="flex-1 space-y-5 overflow-y-auto px-5 pb-5 sm:px-6">
+              {capturedImage && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={capturedImage} alt="Foto makanan yang dipindai" className="h-40 w-full rounded-2xl object-cover" />
+              )}
+
+              {isDemoMode && (
+                <div className="flex gap-2 rounded-xl bg-warning-soft p-3 text-caption text-warning">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    <strong>Mode demo:</strong> hasil ini contoh, bukan analisis foto Anda. Tambahkan GEMINI_API_KEY di
+                    .env.local untuk analisis sungguhan.
+                  </span>
                 </div>
               )}
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <div className="relative w-72 h-72 border-2 border-accent/60 rounded-2xl overflow-hidden shadow-2xl">
-                  <div className="absolute inset-0 grid grid-cols-4 grid-rows-4 opacity-30">
-                    {Array.from({ length: 16 }).map((_, i) => (
-                      <div key={i} className="border border-white/40" />
-                    ))}
-                  </div>
-                  <div className="absolute left-0 right-0 h-1 bg-gradient-to-r from-transparent via-accent to-transparent shadow-[0_0_15px_#F97316] animate-pulse top-1/2" />
-                </div>
-              </div>
-            </div>
-            <div className="relative z-20 bg-white rounded-t-3xl pt-8 pb-10 px-6 flex flex-col items-center justify-center shadow-2xl">
-              <div className="relative w-14 h-14 mb-4">
-                <div className="w-14 h-14 rounded-full border-4 border-orange-100 border-t-accent animate-spin" />
-              </div>
-              <h3 className="text-base font-extrabold text-[#1A2E1A] tracking-tight">Scanning in progress</h3>
-              <p className="text-xs text-[#7A9A7A] mt-1">{analysisStep}</p>
-            </div>
-          </div>
-        )}
 
-        {/* VIEW 3: RESULT */}
-        {scanState === 'result' && currentItem && (
-          <div className="relative flex-1 flex flex-col bg-[#202326] overflow-y-auto max-h-[92vh] text-[#F4F5F6] font-sans">
-            <div className="flex items-center justify-between px-5 pt-5 pb-2 border-b border-[#2D3134]">
-              <button
-                type="button"
-                onClick={handleRetake}
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-[#17191B] text-[#D6FF3F] hover:bg-[#292D30] active:scale-95 transition-all"
-                aria-label="Kembali / Foto Ulang"
-              >
-                <X className="h-5 w-5 stroke-[2.5]" />
-              </button>
-              <div className="flex items-center gap-1.5 bg-[#D6FF3F]/15 px-3 py-1 rounded-full border border-[#D6FF3F]/30 text-xs font-bold text-[#D6FF3F]">
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Gemini AI {modelUsed ? `(${modelUsed})` : ''}</span>
-              </div>
-            </div>
+              <fieldset>
+                <legend className="mb-2 text-label font-semibold text-ink-soft">Catat ke</legend>
+                <ChipGroup
+                  label="Waktu makan"
+                  value={selectedMealType}
+                  onChange={setSelectedMealType}
+                  columns={4}
+                  options={MEAL_ORDER.map((m) => ({ value: m, label: MEAL_META[m].short }))}
+                />
+              </fieldset>
 
-            <div className="px-6 pt-4 pb-4 flex items-center justify-between gap-4">
-              <div className="flex-1">
-                <h2 className="text-2xl font-extrabold text-[#F4F5F6] tracking-tight leading-snug">{currentItem.name}</h2>
-                <p className="text-xs text-[#747C83] mt-1">{currentItem.servingDescription || 'Estimasi visual porsi'}</p>
-                <div className="flex items-center gap-1.5 mt-3">
-                  {(['breakfast', 'lunch', 'dinner', 'snack'] as MealType[]).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setSelectedMealType(m)}
-                      className={`text-[10px] font-bold px-2.5 py-1 rounded-full transition-all ${
-                        selectedMealType === m
-                          ? 'bg-[#D6FF3F] text-[#17191B] font-black'
-                          : 'bg-[#17191B] text-[#A7ADB3] border border-[#383D41] hover:text-[#F4F5F6]'
-                      }`}
-                    >
-                      {MEAL_TYPE_LABELS[m]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="shrink-0 flex items-center justify-center w-24 h-24 rounded-2xl bg-[#17191B] p-2 border border-[#383D41]">
-                <FoodIllustration name={currentItem.name} size={76} />
-              </div>
-            </div>
-
-            <div className="px-6 py-2">
-              <div className="grid grid-cols-4 gap-2">
-                <div className="bg-[#17191B] rounded-2xl p-2.5 text-center border border-[#D6FF3F]/30">
-                  <div className="text-lg font-black text-[#D6FF3F] leading-none">{activeCalories}</div>
-                  <div className="text-[9px] font-extrabold uppercase text-[#747C83] tracking-wider mt-1">KALORI</div>
-                </div>
-                <div className="bg-[#17191B] rounded-2xl p-2.5 text-center border border-[#77B7FF]/30">
-                  <div className="text-lg font-black text-[#77B7FF] leading-none">{activeProtein}g</div>
-                  <div className="text-[9px] font-extrabold uppercase text-[#747C83] tracking-wider mt-1">PROTEIN</div>
-                </div>
-                <div className="bg-[#17191B] rounded-2xl p-2.5 text-center border border-[#67E8F9]/30">
-                  <div className="text-lg font-black text-[#67E8F9] leading-none">{activeCarbs}g</div>
-                  <div className="text-[9px] font-extrabold uppercase text-[#747C83] tracking-wider mt-1">KARBO</div>
-                </div>
-                <div className="bg-[#17191B] rounded-2xl p-2.5 text-center border border-[#C4B5FD]/30">
-                  <div className="text-lg font-black text-[#C4B5FD] leading-none">{activeFat}g</div>
-                  <div className="text-[9px] font-extrabold uppercase text-[#747C83] tracking-wider mt-1">LEMAK</div>
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-3 flex-1 bg-[#202326] border-t border-[#2D3134] p-6 flex flex-col justify-between space-y-5">
-              <div>
-                <h4 className="text-xs font-bold text-[#F4F5F6] uppercase tracking-wider mb-2.5">Serving size</h4>
-                <div className="flex items-center gap-3">
-                  <div className="flex items-center bg-[#17191B] rounded-xl border border-[#383D41] px-2 py-1">
-                    <button
-                      type="button"
-                      onClick={() => setPortionMultiplier((p) => Math.max(0.5, Number((p - 0.5).toFixed(1))))}
-                      className="h-8 w-8 flex items-center justify-center text-[#A7ADB3] hover:text-[#D6FF3F]"
-                    >
-                      <Minus className="h-4 w-4" />
-                    </button>
-                    <span className="w-10 text-center font-extrabold text-sm text-[#F4F5F6]">{portionMultiplier.toFixed(1)}</span>
-                    <button
-                      type="button"
-                      onClick={() => setPortionMultiplier((p) => Number((p + 0.5).toFixed(1)))}
-                      className="h-8 w-8 flex items-center justify-center text-[#A7ADB3] hover:text-[#D6FF3F]"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </button>
-                  </div>
-                  <div className="flex-1 relative">
-                    <select
-                      value={servingUnit}
-                      onChange={(e) => setServingUnit(e.target.value)}
-                      className="w-full appearance-none bg-[#17191B] border border-[#383D41] rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#F4F5F6] focus:outline-none focus:border-[#D6FF3F]"
-                    >
-                      <option value={currentItem.servingDescription || 'porsi (100g)'}>{currentItem.servingDescription || 'porsi (100g)'}</option>
-                      <option value="setengah porsi (50g)">setengah porsi (50g)</option>
-                      <option value="porsi besar (200g)">porsi besar (200g)</option>
-                      <option value="mangkuk">1 mangkuk sedang</option>
-                    </select>
-                    <ChevronDown className="absolute right-3 top-3 h-4 w-4 text-[#747C83] pointer-events-none" />
-                  </div>
-                </div>
-
-                {analysisResult && analysisResult.items.length > 1 && (
-                  <div className="mt-3">
-                    <div className="text-[11px] font-bold text-[#747C83] mb-1.5">Makanan Lain yang Terdeteksi:</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {analysisResult.items.map((item, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => { setActiveItemIndex(idx); setServingUnit(item.servingDescription || 'porsi (100g)'); }}
-                          className={`text-xs px-2.5 py-1 rounded-lg font-bold border transition-all ${
-                            idx === activeItemIndex
-                              ? 'bg-[#D6FF3F]/20 border-[#D6FF3F] text-[#D6FF3F]'
-                              : 'bg-[#17191B] border-[#383D41] text-[#A7ADB3] hover:text-[#F4F5F6]'
-                          }`}
-                        >
-                          {item.name}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {nutritionScore && (
-                  <div className="mt-5">
-                    <h4 className="text-xs font-bold text-[#F4F5F6] uppercase tracking-wider mb-2.5">Nutrition quality</h4>
-                    <div className="flex items-start gap-3.5 bg-[#17191B] p-3.5 rounded-2xl border border-[#2D3134]">
-                      <div
-                        className="w-11 h-11 shrink-0 rounded-full border-2 flex items-center justify-center font-black text-lg"
-                        style={{ borderColor: nutritionScore.color, color: nutritionScore.color, backgroundColor: `${nutritionScore.color}20` }}
+              <section aria-label="Makanan terdeteksi">
+                <p className="mb-2 text-label font-semibold text-ink-soft">Periksa & sesuaikan porsi</p>
+                <ul className="space-y-2">
+                  {items.map((item, i) => {
+                    const on = included[i];
+                    const mult = portions[i] ?? 1;
+                    const score = nutritionScore(item);
+                    return (
+                      <li
+                        key={`${item.name}-${i}`}
+                        className={cn(
+                          'rounded-2xl border p-3 transition-colors',
+                          on ? 'border-primary-200 bg-surface' : 'border-line bg-surface-muted opacity-70',
+                        )}
                       >
-                        {nutritionScore.grade}
-                      </div>
-                      <p className="text-xs text-[#A7ADB3] leading-relaxed">{nutritionScore.description}</p>
-                    </div>
-                  </div>
-                )}
+                        <div className="flex items-start gap-3">
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={on}
+                            aria-label={`Sertakan ${item.name}`}
+                            onClick={() => setIncluded((p) => p.map((v, j) => (j === i ? !v : v)))}
+                            className={cn(
+                              'mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition-colors',
+                              on ? 'border-primary bg-primary text-white' : 'border-line-strong bg-surface',
+                            )}
+                          >
+                            {on && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
+                          </button>
+                          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-surface-muted">
+                            <FoodIllustration name={item.name} size={34} />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-ink">{item.name}</p>
+                            <p className="text-caption text-ink-muted">{item.servingDescription || 'Perkiraan porsi'}</p>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              <Badge tone={score.tone}>
+                                {score.grade} · {score.text}
+                              </Badge>
+                              {item.confidence === 'low' && <Badge tone="warning">Kurang yakin</Badge>}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="mt-3 flex items-center justify-between gap-2 pl-9">
+                          <p className="tabular text-caption text-ink-soft">
+                            <span className="text-sm font-bold text-ink">{formatNumber(Math.round(item.caloriesKcal * mult))} kcal</span>
+                            {' · '}P {Math.round(item.proteinGrams * mult)}g · K {Math.round(item.carbsGrams * mult)}g · L{' '}
+                            {Math.round(item.fatGrams * mult)}g
+                          </p>
+                          <Stepper
+                            size="sm"
+                            label={`porsi ${item.name}`}
+                            value={mult}
+                            step={0.5}
+                            min={0.5}
+                            max={10}
+                            format={(v) => `${v}×`}
+                            onChange={(v) => setPortions((p) => p.map((x, j) => (j === i ? v : x)))}
+                          />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
 
-                {isDemoMode && (
-                  <div className="mt-3 rounded-xl bg-[#D6FF3F]/10 border border-[#D6FF3F]/20 p-2 text-center text-[11px] text-[#D6FF3F] font-semibold">
-                    Mode Demonstrasi (Gemini API key dapat ditambahkan di .env.local)
-                  </div>
-                )}
-              </div>
-
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={handleConfirmSave}
-                  className="w-full py-4 rounded-2xl bg-[#D6FF3F] text-[#17191B] font-black text-base shadow-neon-glow hover:bg-[#C7F02D] active:scale-[0.98] transition-all flex items-center justify-center gap-2"
-                >
-                  <CheckCircle2 className="h-5 w-5" />
-                  <span>Confirm</span>
-                </button>
-              </div>
+              {analysisResult.overallNotes?.length > 0 && (
+                <div className="rounded-xl bg-surface-muted p-3 text-caption text-ink-soft">
+                  {analysisResult.overallNotes.join(' ')}
+                </div>
+              )}
+              <p className="text-label text-ink-muted">Nilai gizi adalah perkiraan AI dari foto. Ubah porsi bila perlu.</p>
             </div>
-          </div>
-        )}
 
+            <footer className="border-t border-line bg-surface px-5 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 sm:px-6">
+              <p className="tabular mb-3 text-center text-caption text-ink-muted">
+                Total <span className="font-bold text-ink">{formatNumber(Math.round(total.kcal))} kcal</span> · P {Math.round(total.p)}g · K{' '}
+                {Math.round(total.c)}g · L {Math.round(total.f)}g
+              </p>
+              <div className="flex gap-2">
+                <Button variant="outline" size="lg" onClick={handleRetake} leftIcon={<RotateCcw className="h-4 w-4" />}>
+                  Foto ulang
+                </Button>
+                <Button size="lg" className="flex-1" onClick={handleConfirmSave} disabled={!chosen.length}>
+                  Simpan {chosen.length} item
+                </Button>
+              </div>
+            </footer>
+          </>
+        )}
       </div>
     </div>
   );

@@ -1,134 +1,88 @@
 'use client';
 
-import { Plus } from 'lucide-react';
-import { FoodIllustration, resolveFoodType } from '@/components/ui/FoodIllustration';
-import type { MealType, FoodEntry, NutritionTarget } from '@/types';
-import { MEAL_TYPE_LABELS } from '@/types';
+import { ChevronRight, Plus } from 'lucide-react';
+import { Card, SectionHeader } from '@/components/ui/Card';
+import { ProgressBar } from '@/components/ui/Progress';
+import { FoodIllustration } from '@/components/ui/FoodIllustration';
+import { MEAL_META, MEAL_ORDER, mealBudget } from '@/lib/meals';
+import { cn, formatNumber } from '@/lib/utils';
+import type { FoodEntry, MealType } from '@/types';
+import { palette } from '@/lib/theme';
 
 interface DailyMealsListProps {
-  entries: FoodEntry[];
-  target: NutritionTarget | null;
-  onSelectMealDetail: (mealType: MealType) => void;
-  onQuickAdd: (mealType: MealType) => void;
+  byMeal: Record<MealType, FoodEntry[]>;
+  calorieTarget: number;
+  onOpenMeal: (meal: MealType) => void;
+  onAdd: (meal: MealType) => void;
 }
 
-const MEAL_CONFIG: Record<
-  MealType,
-  {
-    titleColor: string;
-    defaultIllustration: string;
-    portionKcal: number;
-  }
-> = {
-  breakfast: {
-    titleColor: 'text-[#FFBF69]',
-    defaultIllustration: 'hotdog',
-    portionKcal: 450,
-  },
-  lunch: {
-    titleColor: 'text-[#D6FF3F]',
-    defaultIllustration: 'pizza',
-    portionKcal: 600,
-  },
-  dinner: {
-    titleColor: 'text-[#C4B5FD]',
-    defaultIllustration: 'steak',
-    portionKcal: 550,
-  },
-  snack: {
-    titleColor: 'text-[#67E8F9]',
-    defaultIllustration: 'donut',
-    portionKcal: 250,
-  },
-};
-
-export function DailyMealsList({
-  entries,
-  target,
-  onSelectMealDetail,
-  onQuickAdd,
-}: DailyMealsListProps) {
-  const mealTypes: MealType[] = ['breakfast', 'lunch', 'dinner', 'snack'];
-
-  // Proporsi alokasi kalori harian: 25% sarapan, 35% siang, 30% malam, 10% camilan
-  const totalDailyTarget = target?.calorieTargetKcal ?? 1850;
-  const mealTargetMap: Record<MealType, number> = {
-    breakfast: Math.round(totalDailyTarget * 0.25),
-    lunch: Math.round(totalDailyTarget * 0.35),
-    dinner: Math.round(totalDailyTarget * 0.30),
-    snack: Math.round(totalDailyTarget * 0.10),
-  };
-
+export function DailyMealsList({ byMeal, calorieTarget, onOpenMeal, onAdd }: DailyMealsListProps) {
   return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between px-1">
-        <h3 className="text-base font-extrabold text-[#F4F5F6]">Daily meals</h3>
-      </div>
-
-      <div className="space-y-3">
-        {mealTypes.map((mealType) => {
-          const config = MEAL_CONFIG[mealType];
-          const portionTarget = mealTargetMap[mealType];
-          const mealEntries = entries.filter((e) => e.mealType === mealType);
-          const totalCal = mealEntries.reduce((s, e) => s + e.caloriesKcal, 0);
-
-          let foodSummary = 'Belum ada makanan dicatat';
-          let illustration = config.defaultIllustration;
-
-          if (mealEntries.length > 0) {
-            foodSummary = mealEntries.map((e) => e.foodName).slice(0, 2).join(', ');
-            if (mealEntries.length > 2) {
-              foodSummary += ` +${mealEntries.length - 2} lainnya`;
-            }
-            illustration = resolveFoodType(mealEntries[0].foodName, config.defaultIllustration as any);
-          }
+    <Card padding="none">
+      <SectionHeader title="Makanan hari ini" description="kcal dimakan / anggaran · ketuk untuk detail" className="px-5 pb-2 pt-5 sm:px-6" />
+      <ul className="divide-y divide-line px-2 pb-2 sm:px-3">
+        {MEAL_ORDER.map((meal) => {
+          const entries = byMeal[meal] ?? [];
+          const kcal = entries.reduce((s, e) => s + e.caloriesKcal, 0);
+          const budget = mealBudget(meal, calorieTarget);
+          const meta = MEAL_META[meal];
+          const Icon = meta.icon;
+          const empty = entries.length === 0;
+          const summary = empty
+            ? 'Belum dicatat'
+            : entries
+                .slice(0, 2)
+                .map((e) => e.foodName)
+                .join(', ') + (entries.length > 2 ? ` +${entries.length - 2}` : '');
 
           return (
-            <div
-              key={mealType}
-              onClick={() => onSelectMealDetail(mealType)}
-              className="relative overflow-hidden rounded-2xl bg-[#202326] p-4 shadow-card border border-[#2D3134] flex items-center justify-between gap-4 cursor-pointer hover:bg-[#292D30] hover:border-[#D6FF3F]/40 active:scale-[0.99] transition-all group"
-            >
-              {/* Left Details */}
-              <div className="flex-1 min-w-0">
-                <span className={`text-xs font-bold uppercase tracking-wider ${config.titleColor}`}>
-                  {MEAL_TYPE_LABELS[mealType]}
-                </span>
-                <h4 className="text-sm font-bold text-[#F4F5F6] mt-0.5 truncate">
-                  {foodSummary}
-                </h4>
-                <div className="flex items-center gap-1.5 mt-2">
-                  <span className="text-base font-black text-[#F4F5F6]">
-                    {totalCal}
-                  </span>
-                  <span className="text-xs font-semibold text-[#747C83]">
-                    / {portionTarget} KCAL
-                  </span>
-                </div>
-              </div>
-
-              {/* Right: 3D Food Illustration & Quick Add */}
-              <div className="flex items-center gap-2.5">
-                <div className="w-16 h-16 rounded-2xl bg-[#292D30] border border-[#383D41] flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
-                  <FoodIllustration name={illustration} size={48} />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onQuickAdd(mealType);
-                  }}
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-[#D6FF3F]/15 text-[#D6FF3F] hover:bg-[#D6FF3F] hover:text-[#17191B] border border-[#D6FF3F]/30 active:scale-95 transition-all shadow-xs"
-                  aria-label={`Tambah makanan ke ${mealType}`}
+            <li key={meal} className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => (empty ? onAdd(meal) : onOpenMeal(meal))}
+                className="group flex min-w-0 flex-1 items-center gap-3 rounded-xl p-3 text-left transition-colors hover:bg-surface-muted focus-visible:outline-none focus-visible:shadow-focus"
+                aria-label={`${meta.label}: ${empty ? 'belum dicatat, ketuk untuk mencatat' : `${summary}, ${Math.round(kcal)} kcal`}`}
+              >
+                <span
+                  className={cn(
+                    'flex h-12 w-12 shrink-0 items-center justify-center rounded-xl',
+                    empty ? 'bg-surface-muted text-ink-faint' : 'bg-primary-50',
+                  )}
                 >
-                  <Plus className="h-5 w-5 stroke-[2.5]" />
-                </button>
-              </div>
-            </div>
+                  {empty ? <Icon className="h-5 w-5" /> : <FoodIllustration name={entries[0].foodName} size={38} />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-baseline justify-between gap-2">
+                    <span className="truncate font-bold text-ink">{meta.label}</span>
+                    <span className="tabular shrink-0 text-caption text-ink-muted">
+                      <span className={cn('font-bold', kcal > budget * 1.15 ? 'text-danger' : 'text-ink')}>{formatNumber(Math.round(kcal))}</span>
+                      {' / '}
+                      {formatNumber(budget)}
+                      <span className="hidden sm:inline"> kcal</span>
+                    </span>
+                  </span>
+                  <span className={cn('mt-0.5 block truncate text-caption', empty ? 'text-ink-faint' : 'text-ink-muted')}>{summary}</span>
+                  <ProgressBar
+                    value={(kcal / Math.max(1, budget)) * 100}
+                    height="xs"
+                    color={kcal > budget * 1.15 ? palette.dangerBright : palette.primarySoft}
+                    className="mt-2"
+                  />
+                </span>
+                <ChevronRight aria-hidden className={cn('h-4 w-4 shrink-0 text-ink-faint transition group-hover:text-primary', empty && 'invisible')} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onAdd(meal)}
+                className="mr-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary-50 text-primary transition hover:bg-primary-100 focus-visible:outline-none focus-visible:shadow-focus active:scale-90"
+                aria-label={`Tambah ke ${meta.label}`}
+              >
+                <Plus className="h-5 w-5" />
+              </button>
+            </li>
           );
         })}
-      </div>
-    </div>
+      </ul>
+    </Card>
   );
 }

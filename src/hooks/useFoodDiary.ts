@@ -7,6 +7,7 @@ import { getFoodEntriesByDateFromSupabase } from '@/lib/database/storage';
 import { isSupabaseConfigured } from '@/lib/supabase/client';
 import { today } from '@/lib/utils';
 import { useAuth } from '@/context/AuthContext';
+import { onDiaryChange } from '@/lib/events';
 
 export function useFoodDiary(date?: string) {
   const targetDate = date ?? today();
@@ -46,6 +47,29 @@ export function useFoodDiary(date?: string) {
   useEffect(() => {
     reload();
   }, [reload]);
+
+  // Apply changes made anywhere in the app (global log flow, other views) to this day.
+  useEffect(
+    () =>
+      onDiaryChange((change) => {
+        setEntries((prev) => {
+          if (change.type === 'added') {
+            const mine = change.entries.filter(
+              (e) => e.consumptionDate === targetDate && !prev.some((p) => p.id === e.id),
+            );
+            return mine.length ? [...prev, ...mine] : prev;
+          }
+          if (change.type === 'deleted') return prev.filter((e) => e.id !== change.id);
+          const { entry } = change;
+          const without = prev.filter((e) => e.id !== entry.id);
+          if (entry.consumptionDate !== targetDate) return without;
+          return prev.some((e) => e.id === entry.id)
+            ? prev.map((e) => (e.id === entry.id ? entry : e))
+            : [...without, entry];
+        });
+      }),
+    [targetDate],
+  );
 
   const addEntry = useCallback(
     (input: CreateFoodEntryInput) => {

@@ -374,6 +374,8 @@ export function updateFoodEntry(id: string, updates: UpdateFoodEntryInput): Food
     supabase
       .from('food_entries')
       .update({
+        meal_type: updated.mealType,
+        consumption_date: updated.consumptionDate,
         food_name: updated.foodName,
         quantity: updated.quantity,
         serving_unit: updated.servingUnit,
@@ -860,7 +862,8 @@ export async function getDailyNutritionForRangeFromSupabase(
 // ─── Weight Log ────────────────────────────────────────────────────────────────
 
 export function getWeightLog(userId?: string): WeightEntry[] {
-  return readJSON<WeightEntry[]>(getKeys(userId).WEIGHT_LOG) ?? [];
+  // Consumers treat the last entry as the latest: keep it ascending by date.
+  return (readJSON<WeightEntry[]>(getKeys(userId).WEIGHT_LOG) ?? []).sort((a, b) => a.date.localeCompare(b.date));
 }
 
 export function saveWeightEntry(weightKg: number, date?: string, notes?: string, explicitUserId?: string): WeightEntry {

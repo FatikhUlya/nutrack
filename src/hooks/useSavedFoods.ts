@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import type { SavedFood } from '@/types';
 import * as storage from '@/lib/database/storage';
 import { useAuth } from '@/context/AuthContext';
+import { on, SAVED_FOODS_CHANGED } from '@/lib/events';
 
 export function useSavedFoods() {
   const [savedFoods, setSavedFoods] = useState<SavedFood[]>([]);
@@ -20,6 +21,16 @@ export function useSavedFoods() {
   useEffect(() => {
     reload();
   }, [reload, user?.id]); // Reload saat user login atau berubah
+
+  // Foods saved from another view (e.g. "Simpan ke favorit" in the manual log form)
+  useEffect(() => {
+    const offSaved = on(SAVED_FOODS_CHANGED, reload);
+    window.addEventListener('nutrack:hydrated', reload);
+    return () => {
+      offSaved();
+      window.removeEventListener('nutrack:hydrated', reload);
+    };
+  }, [reload]);
 
   const addSavedFood = useCallback(
     (input: Omit<SavedFood, 'id' | 'createdAt' | 'updatedAt' | 'userId'>) => {

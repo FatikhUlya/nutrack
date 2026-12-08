@@ -108,84 +108,6 @@ export function formatPercent(value: number): string {
   return `${Math.min(Math.round(value), 999)}%`;
 }
 
-// ─── Color utilities ──────────────────────────────────────────────────────────
-
-import type { NutrientStatusLevel } from '@/types';
-
-/** Returns a Tailwind text color class for a nutrient status */
-export function statusTextColor(status: NutrientStatusLevel): string {
-  switch (status) {
-    case 'on_target':
-      return 'text-success';
-    case 'above_target':
-      return 'text-warning';
-    case 'over_limit':
-      return 'text-danger';
-    case 'below_target':
-      return 'text-danger';
-    case 'in_progress':
-      return 'text-text-secondary';
-    case 'no_data':
-    default:
-      return 'text-text-muted';
-  }
-}
-
-/** Returns a CSS color string (hex) for a nutrient status — for SVG/canvas */
-export function statusColor(status: NutrientStatusLevel): string {
-  switch (status) {
-    case 'on_target':
-      return '#65D99A';
-    case 'above_target':
-      return '#FFBF69';
-    case 'over_limit':
-      return '#FF6B73';
-    case 'below_target':
-      return '#FFBF69';
-    case 'in_progress':
-      return '#D6FF3F';
-    case 'no_data':
-    default:
-      return '#747C83';
-  }
-}
-
-/** Returns Tailwind progress bar color class */
-export function statusBarColor(status: NutrientStatusLevel): string {
-  switch (status) {
-    case 'on_target':
-      return 'bg-success';
-    case 'above_target':
-      return 'bg-warning';
-    case 'over_limit':
-      return 'bg-danger';
-    case 'below_target':
-      return 'bg-warning';
-    case 'in_progress':
-    default:
-      return 'bg-accent';
-  }
-}
-
-/** Returns a human-readable label for a nutrient status */
-export function statusLabel(status: NutrientStatusLevel): string {
-  switch (status) {
-    case 'on_target':
-      return 'Sesuai target';
-    case 'above_target':
-      return 'Di atas target';
-    case 'over_limit':
-      return 'Melebihi batas';
-    case 'below_target':
-      return 'Di bawah target';
-    case 'in_progress':
-      return 'Sedang berjalan';
-    case 'no_data':
-    default:
-      return 'Belum ada data';
-  }
-}
-
 // ─── Clamp ────────────────────────────────────────────────────────────────────
 
 export function clamp(value: number, min: number, max: number): number {
@@ -195,6 +117,6 @@ export function clamp(value: number, min: number, max: number): number {
 // ─── cn (className concatenation) ────────────────────────────────────────────
 
 /** Simple utility to merge class names (no tailwind-merge dependency) */
-export function cn(...classes: (string | undefined | null | false)[]): string {
-  return classes.filter(Boolean).join(' ');
+export function cn(...classes: unknown[]): string {
+  return classes.filter((c): c is string => typeof c === 'string' && c.length > 0).join(' ');
 }

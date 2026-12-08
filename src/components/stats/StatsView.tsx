@@ -1,47 +1,45 @@
 'use client';
 
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { ArrowRight, CalendarCheck, ChevronLeft, ChevronRight, Flame, Scale, Target, TrendingDown, TrendingUp } from 'lucide-react';
+import { Card, SectionHeader } from '@/components/ui/Card';
+import { Button, IconButton } from '@/components/ui/Button';
+import { SegmentedControl } from '@/components/ui/SegmentedControl';
+import { Badge } from '@/components/ui/Badge';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ProgressBar } from '@/components/ui/Progress';
+import { useLogFlow } from '@/components/log/LogFlowProvider';
+import { useAuth } from '@/hooks/useAuth';
 import {
   getDailyNutritionForRange,
   getDailyNutritionForRangeFromSupabase,
   getWeightLog,
   getWeightLogFromSupabase,
 } from '@/lib/database/storage';
-import { formatShortDate, formatNumber, today, toDateString } from '@/lib/utils';
-import { useAuth } from '@/hooks/useAuth';
+import { on, onDiaryChange, WEIGHT_CHANGED } from '@/lib/events';
+import { MACROS, resolveTargets } from '@/lib/meals';
+import { cn, formatNumber, formatShortDate, today, toDateString } from '@/lib/utils';
 import type { NutritionTarget, WeightEntry } from '@/types';
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  Tooltip,
-  ResponsiveContainer,
-  ReferenceLine,
-  AreaChart,
-  Area,
-  CartesianGrid,
-  Legend,
-  LineChart,
-  Line,
-  Cell,
-} from 'recharts';
-import {
-  Flame,
-  Calendar,
-  Award,
-  Target,
-  ChevronLeft,
-  ChevronRight,
-  Scale,
-} from 'lucide-react';
+import { palette } from '@/lib/theme';
 
-interface StatsViewProps {
-  activeTarget: NutritionTarget | null;
-  onSelectDate?: (date: string) => void;
-}
-
-type StatScope = 'harian' | 'mingguan' | 'bulanan' | 'tahunan';
+type Scope = 'harian' | 'mingguan' | 'bulanan' | 'tahunan';
+export type StatsTab = 'nutrisi' | 'berat';
 
 interface DailySummary {
   date: string;
@@ -53,862 +51,484 @@ interface DailySummary {
   hasData?: boolean;
 }
 
-// Helper: format a month index (0-11) + year to YYYY-MM-01
-function monthToDateStr(year: number, month: number) {
-  return `${year}-${String(month + 1).padStart(2, '0')}-01`;
-}
-
 interface ChartRow {
   date: string;
   rawDate: string;
   kalori: number;
-  target: number;
   protein: number;
   karbo: number;
   lemak: number;
-  hasData?: boolean;
   monthIndex?: number;
   year?: number;
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
-// Helper: format a week start date + offset
-function weekStart(baseDate: Date, offsetWeeks: number): Date {
-  const d = new Date(baseDate);
-  d.setDate(d.getDate() + offsetWeeks * 7);
-  return d;
+const C = {
+  grid: palette.line,
+  axis: palette.inkMuted,
+  empty: palette.track,
+  under: palette.primarySoft,
+  onTarget: palette.successBright,
+  over: palette.dangerBright,
+  target: palette.ink,
+};
+
+const tooltipStyle = {
+  backgroundColor: palette.white,
+  border: `1px solid ${palette.line}`,
+  borderRadius: 14,
+  boxShadow: '0 16px 40px -16px rgba(76,46,170,0.3)',
+  fontSize: 12,
+  color: palette.ink,
+  fontFamily: 'var(--font-manrope)',
+};
+
+function status(kcal: number, target: number) {
+  if (kcal === 0) return { color: C.empty, label: 'Tidak ada data', tone: 'neutral' as const };
+  if (kcal > target * 1.1) return { color: C.over, label: 'Melebihi', tone: 'danger' as const };
+  if (kcal >= target * 0.9) return { color: C.onTarget, label: 'Sesuai target', tone: 'success' as const };
+  return { color: C.under, label: 'Di bawah', tone: 'primary' as const };
 }
 
-const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
-const MONTH_NAMES_FULL = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
-
-export function StatsView({ activeTarget, onSelectDate }: StatsViewProps) {
-  const [isMounted, setIsMounted] = useState(false);
-  const [scope, setScope] = useState<StatScope>('mingguan');
-  const [activeTab, setActiveTab] = useState<'nutrisi' | 'berat'>('nutrisi');
-  const [dateList, setDateList] = useState<DailySummary[]>([]);
-  const [weightLog, setWeightLog] = useState<WeightEntry[]>([]);
-  // Offset: 0 = current, -1 = previous, +1 = next (capped at 0)
-  const [offset, setOffset] = useState(0);
+export function StatsView({ activeTarget, initialTab = 'nutrisi' }: { activeTarget: NutritionTarget | null; initialTab?: StatsTab }) {
+  const router = useRouter();
   const { user } = useAuth();
+  const { openWeight, openLog } = useLogFlow();
+  const [tab, setTab] = useState<StatsTab>(initialTab);
+  const [scope, setScope] = useState<Scope>('mingguan');
+  const [offset, setOffset] = useState(0);
+  const [days, setDays] = useState<DailySummary[]>([]);
+  const [weightLog, setWeightLog] = useState<WeightEntry[]>([]);
 
-  useEffect(() => {
-    setIsMounted(true);
-  }, []);
+  useEffect(() => setTab(initialTab), [initialTab]);
 
+  const t = resolveTargets(activeTarget);
 
-
-  const targetCalories = activeTarget?.calorieTargetKcal ?? 2000;
-  const targetProtein = activeTarget?.proteinTargetG ?? 140;
-  const targetCarbs = activeTarget?.carbsTargetG ?? 220;
-  const targetFat = activeTarget?.fatTargetG ?? 65;
-
-  // Compute date range based on scope + offset
-  const { startDateStr, endDateStr, scopeLabel, periodLabel, canGoNext } = useMemo(() => {
+  // ── Period range (unchanged logic) ─────────────────────────────────────────
+  const { start, end, periodLabel } = useMemo(() => {
     const now = new Date();
-
     if (scope === 'harian') {
       const d = new Date(now);
       d.setDate(d.getDate() + offset);
-      const dateStr = toDateString(d);
-      const isToday = offset === 0;
-      const label = isToday
-        ? 'Hari Ini'
-        : d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' });
       return {
-        startDateStr: dateStr,
-        endDateStr: dateStr,
-        scopeLabel: 'Harian',
-        periodLabel: label,
-        canGoNext: offset < 0,
+        start: toDateString(d),
+        end: toDateString(d),
+        periodLabel: offset === 0 ? 'Hari ini' : d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' }),
       };
     }
-
     if (scope === 'mingguan') {
-      // Find Monday of "current" week, offset by N weeks
       const mon = new Date(now);
-      const day = mon.getDay(); // 0=Sun, 1=Mon...
-      mon.setDate(mon.getDate() - ((day + 6) % 7)); // go to Monday
-      mon.setDate(mon.getDate() + offset * 7);
+      mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7) + offset * 7);
       const sun = new Date(mon);
       sun.setDate(sun.getDate() + 6);
       const fmt = (d: Date) => d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
-      const isThisWeek = offset === 0;
-      return {
-        startDateStr: toDateString(mon),
-        endDateStr: toDateString(sun),
-        scopeLabel: 'Mingguan',
-        periodLabel: isThisWeek ? `Minggu Ini (${fmt(mon)} – ${fmt(sun)})` : `${fmt(mon)} – ${fmt(sun)}`,
-        canGoNext: offset < 0,
-      };
+      return { start: toDateString(mon), end: toDateString(sun), periodLabel: `${offset === 0 ? 'Minggu ini · ' : ''}${fmt(mon)} – ${fmt(sun)}` };
     }
-
     if (scope === 'bulanan') {
       const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
-      const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0);
-      const label = d.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
-      return {
-        startDateStr: toDateString(d),
-        endDateStr: toDateString(lastDay),
-        scopeLabel: 'Bulanan',
-        periodLabel: label,
-        canGoNext: offset < 0,
-      };
+      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+      return { start: toDateString(d), end: toDateString(last), periodLabel: d.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' }) };
     }
-
-    // Tahunan
     const year = now.getFullYear() + offset;
-    return {
-      startDateStr: `${year}-01-01`,
-      endDateStr: `${year}-12-31`,
-      scopeLabel: 'Tahunan',
-      periodLabel: `Tahun ${year}`,
-      canGoNext: offset < 0,
-    };
+    return { start: `${year}-01-01`, end: `${year}-12-31`, periodLabel: `Tahun ${year}` };
   }, [scope, offset]);
 
-  // Load nutrition data
-  const loadNutritionData = useCallback(() => {
-    if (!isMounted) return;
-    setDateList(getDailyNutritionForRange(startDateStr, endDateStr));
+  // ── Data ───────────────────────────────────────────────────────────────────
+  const loadNutrition = useCallback(() => {
+    setDays(getDailyNutritionForRange(start, end));
     if (user?.id) {
-      getDailyNutritionForRangeFromSupabase(user.id, startDateStr, endDateStr).then((cloudData) => {
-        if (cloudData) setDateList(cloudData);
-      });
+      getDailyNutritionForRangeFromSupabase(user.id, start, end).then((cloud) => cloud && setDays(cloud));
     }
-  }, [isMounted, user?.id, startDateStr, endDateStr]);
+  }, [user?.id, start, end]);
 
   useEffect(() => {
-    loadNutritionData();
-  }, [loadNutritionData]);
+    loadNutrition();
+    return onDiaryChange(() => setDays(getDailyNutritionForRange(start, end)));
+  }, [loadNutrition, start, end]);
 
-  // Load weight log
   useEffect(() => {
-    if (!isMounted) return;
-    setWeightLog(getWeightLog());
-    if (user?.id) {
-      getWeightLogFromSupabase(user.id).then((data) => {
-        if (data.length > 0) setWeightLog(data);
-      });
-    }
-  }, [isMounted, user?.id]);
+    const load = () => setWeightLog(getWeightLog());
+    load();
+    if (user?.id) getWeightLogFromSupabase(user.id).then((d) => d.length > 0 && setWeightLog(d));
+    return on(WEIGHT_CHANGED, load);
+  }, [user?.id]);
 
-  // Aggregate stats
-  const trackedDays = dateList.filter((d) => d.entryCount > 0);
-  const totalDays = dateList.length;
-  const trackedCount = trackedDays.length;
+  // ── Aggregates ─────────────────────────────────────────────────────────────
+  const tracked = days.filter((d) => d.entryCount > 0);
+  const avg = (k: 'caloriesKcal' | 'proteinG' | 'carbsG' | 'fatG') =>
+    tracked.length ? Math.round(tracked.reduce((s, d) => s + d[k], 0) / tracked.length) : 0;
+  const daysOnTarget = tracked.filter((d) => d.caloriesKcal >= t.calories * 0.9 && d.caloriesKcal <= t.calories * 1.1).length;
+  const adherence = tracked.length ? Math.round((daysOnTarget / tracked.length) * 100) : 0;
+  const day = days[days.length - 1] ?? { caloriesKcal: 0, proteinG: 0, carbsG: 0, fatG: 0, entryCount: 0, date: start };
 
-  const avgCalories =
-    trackedCount > 0
-      ? Math.round(trackedDays.reduce((s, d) => s + d.caloriesKcal, 0) / trackedCount)
-      : 0;
-
-  const avgProtein =
-    trackedCount > 0
-      ? Math.round(trackedDays.reduce((s, d) => s + d.proteinG, 0) / trackedCount)
-      : 0;
-
-  const avgCarbs =
-    trackedCount > 0
-      ? Math.round(trackedDays.reduce((s, d) => s + d.carbsG, 0) / trackedCount)
-      : 0;
-
-  const avgFat =
-    trackedCount > 0
-      ? Math.round(trackedDays.reduce((s, d) => s + d.fatG, 0) / trackedCount)
-      : 0;
-
-  const daysOnTarget = trackedDays.filter((d) => {
-    const ratio = d.caloriesKcal / targetCalories;
-    return ratio >= 0.9 && ratio <= 1.1;
-  }).length;
-
-  const adherenceRate =
-    trackedCount > 0 ? Math.round((daysOnTarget / trackedCount) * 100) : 0;
-
-  const todayData = dateList[dateList.length - 1] || {
-    caloriesKcal: 0,
-    proteinG: 0,
-    carbsG: 0,
-    fatG: 0,
-    entryCount: 0,
-  };
-
-  const calAchievement = Math.min(150, Math.round((todayData.caloriesKcal / targetCalories) * 100));
-  const proteinAchievement = Math.min(150, Math.round((todayData.proteinG / targetProtein) * 100));
-  const carbsAchievement = Math.min(150, Math.round((todayData.carbsG / targetCarbs) * 100));
-  const fatAchievement = Math.min(150, Math.round((todayData.fatG / targetFat) * 100));
-
-  // Chart data - for yearly, group by month from real data
-  const chartData = useMemo((): ChartRow[] => {
+  const rows = useMemo<ChartRow[]>(() => {
     if (scope === 'tahunan') {
-      const year = parseInt(startDateStr.slice(0, 4));
-      return MONTH_NAMES_SHORT.map((m, idx) => {
-        const monthStr = `${year}-${String(idx + 1).padStart(2, '0')}`;
-        const monthEntries = dateList.filter((d) => d.date.startsWith(monthStr));
-        const tracked = monthEntries.filter((d) => d.entryCount > 0);
-        const avgKcal = tracked.length > 0
-          ? Math.round(tracked.reduce((s, d) => s + d.caloriesKcal, 0) / tracked.length)
-          : 0;
-        return {
-          date: m,
-          rawDate: `${monthStr}-01`,
-          monthIndex: idx,
-          year,
-          kalori: avgKcal,
-          target: targetCalories,
-          protein: tracked.length > 0 ? Math.round(tracked.reduce((s, d) => s + d.proteinG, 0) / tracked.length) : 0,
-          karbo: tracked.length > 0 ? Math.round(tracked.reduce((s, d) => s + d.carbsG, 0) / tracked.length) : 0,
-          lemak: tracked.length > 0 ? Math.round(tracked.reduce((s, d) => s + d.fatG, 0) / tracked.length) : 0,
-          hasData: tracked.length > 0,
-        };
+      const year = parseInt(start.slice(0, 4), 10);
+      return MONTHS.map((m, idx) => {
+        const key = `${year}-${String(idx + 1).padStart(2, '0')}`;
+        const tr = days.filter((d) => d.date.startsWith(key) && d.entryCount > 0);
+        const a = (k: 'caloriesKcal' | 'proteinG' | 'carbsG' | 'fatG') => (tr.length ? Math.round(tr.reduce((s, d) => s + d[k], 0) / tr.length) : 0);
+        return { date: m, rawDate: `${key}-01`, monthIndex: idx, year, kalori: a('caloriesKcal'), protein: a('proteinG'), karbo: a('carbsG'), lemak: a('fatG') };
       });
     }
-
-    return dateList.map((d) => ({
+    return days.map((d) => ({
       date: formatShortDate(d.date),
       rawDate: d.date,
-      kalori: d.caloriesKcal,
-      target: targetCalories,
-      protein: d.proteinG,
-      karbo: d.carbsG,
-      lemak: d.fatG,
-      hasData: d.hasData,
+      kalori: Math.round(d.caloriesKcal),
+      protein: Math.round(d.proteinG),
+      karbo: Math.round(d.carbsG),
+      lemak: Math.round(d.fatG),
     }));
-  }, [dateList, scope, targetCalories, startDateStr]);
+  }, [days, scope, start]);
 
+  /** Days without entries are gaps in the macro chart, not zeros. */
+  const macroRows = useMemo(
+    () => rows.map((r) => (r.kalori > 0 ? r : { ...r, protein: null, karbo: null, lemak: null })),
+    [rows],
+  );
 
-  // Weight chart data filtered to visible range
-  const weightChartData = useMemo(() => {
-    return weightLog
-      .filter((w) => w.date >= startDateStr && w.date <= endDateStr)
-      .map((w) => ({
-        date: formatShortDate(w.date),
-        rawDate: w.date,
-        berat: w.weightKg,
-      }));
-  }, [weightLog, startDateStr, endDateStr]);
-
-  // Handler: yearly bar click → drill into that month
-  const handleYearBarClick = (data: any) => {
-    if (scope === 'tahunan' && data && data.activePayload?.length > 0) {
-      const payload = data.activePayload[0].payload;
-      if (payload.monthIndex !== undefined) {
-        const monthOffset = (payload.year - new Date().getFullYear()) * 12 + payload.monthIndex - new Date().getMonth();
-        setScope('bulanan');
-        setOffset(monthOffset);
-      }
+  /** Drill down one level inside Progres (year → month → day). */
+  const drill = (row: ChartRow) => {
+    const now = new Date();
+    if (scope === 'tahunan' && row.monthIndex !== undefined) {
+      setScope('bulanan');
+      setOffset(((row.year ?? now.getFullYear()) - now.getFullYear()) * 12 + row.monthIndex - now.getMonth());
+    } else if (scope === 'bulanan' || scope === 'mingguan') {
+      const diff = Math.round((new Date(`${row.rawDate}T00:00:00`).getTime() - new Date(`${today()}T00:00:00`).getTime()) / 86_400_000);
+      setScope('harian');
+      setOffset(diff);
     }
   };
 
-  // Handler: monthly/weekly bar click → drill into that day
-  const handleBarClick = (data: any) => {
-    if ((scope === 'bulanan' || scope === 'mingguan') && data && data.activePayload?.length > 0) {
-      const rawDate = data.activePayload[0].payload.rawDate;
-      if (rawDate) {
-        setScope('harian');
-        const d1 = new Date(rawDate + 'T00:00:00');
-        const d2 = new Date(today() + 'T00:00:00');
-        const diffDays = Math.round((d1.getTime() - d2.getTime()) / (1000 * 60 * 60 * 24));
-        setOffset(diffDays);
-        if (onSelectDate) onSelectDate(rawDate);
-      }
-    }
-  };
-
-  if (!isMounted) {
-    return (
-      <div className="space-y-6 font-sans text-[#F4F5F6] animate-pulse">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-[#202326] p-5 rounded-3xl border border-[#2D3134]">
-          <div className="space-y-2">
-            <div className="h-6 w-52 bg-[#292D30] rounded-xl" />
-            <div className="h-3 w-40 bg-[#292D30] rounded-lg" />
-          </div>
-          <div className="h-10 w-64 bg-[#292D30] rounded-2xl" />
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-32 bg-[#202326] rounded-3xl border border-[#2D3134]" />
-          ))}
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 h-80 bg-[#202326] rounded-3xl border border-[#2D3134]" />
-          <div className="h-80 bg-[#202326] rounded-3xl border border-[#2D3134]" />
-        </div>
-      </div>
-    );
-  }
+  const weightInRange = weightLog.filter((w) => w.date >= start && w.date <= end);
+  const weightRows = weightInRange.map((w) => ({ date: formatShortDate(w.date), berat: w.weightKg }));
 
   return (
-    <div className="space-y-6 font-sans text-[#F4F5F6]">
-      {/* ================================================ */}
-      {/* TOP HEADER: Tab Nutrisi/Berat + Scope + Nav     */}
-      {/* ================================================ */}
-      <div className="bg-[#202326] p-5 rounded-3xl border border-[#2D3134] shadow-card space-y-4">
-        {/* Row 1: Title + Tab switcher (Nutrisi / Berat Badan) */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-xl font-black text-[#F4F5F6] tracking-tight">
-              Statistik Ketercapaian Nutrisi
-            </h2>
-            <p className="text-xs text-[#A7ADB3] mt-0.5">
-              {periodLabel} · Analisis visual konsistensi dan capaian target
-            </p>
-          </div>
-
-          {/* Tab: Nutrisi / Berat Badan */}
-          <div className="flex items-center p-1 bg-[#17191B] border border-[#2D3134] rounded-2xl self-start sm:self-auto">
-            <button
-              type="button"
-              onClick={() => setActiveTab('nutrisi')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                activeTab === 'nutrisi'
-                  ? 'bg-[#D6FF3F] text-[#17191B] font-black'
-                  : 'text-[#A7ADB3] hover:text-[#F4F5F6]'
-              }`}
-            >
-              Nutrisi
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('berat')}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
-                activeTab === 'berat'
-                  ? 'bg-[#65D99A] text-[#17191B] font-black'
-                  : 'text-[#A7ADB3] hover:text-[#F4F5F6]'
-              }`}
-            >
-              <Scale className="h-3 w-3" />
-              Berat Badan
-            </button>
-          </div>
-        </div>
-
-        {/* Row 2: Scope tabs + Period Navigator */}
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          {/* Scope selector */}
-          <div className="flex items-center p-1 bg-[#17191B] border border-[#2D3134] rounded-2xl">
-            {(
-              [
-                { id: 'harian', label: 'Harian' },
-                { id: 'mingguan', label: 'Mingguan' },
-                { id: 'bulanan', label: 'Bulanan' },
-                { id: 'tahunan', label: 'Tahunan' },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => {
-                  setScope(t.id);
-                  setOffset(0);
-                }}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all ${
-                  scope === t.id
-                    ? 'bg-[#D6FF3F] text-[#17191B] shadow-neon-glow font-black'
-                    : 'text-[#A7ADB3] hover:text-[#F4F5F6]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Period navigation arrows */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setOffset((o) => o - 1)}
-              className="h-8 w-8 rounded-full bg-[#17191B] border border-[#2D3134] flex items-center justify-center text-[#A7ADB3] hover:text-[#F4F5F6] hover:border-[#D6FF3F] transition-all"
-              title="Periode sebelumnya"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <span className="text-xs font-bold text-[#F4F5F6] min-w-[120px] text-center">
-              {periodLabel}
-            </span>
-            <button
-              type="button"
-              onClick={() => setOffset((o) => Math.min(o + 1, 0))}
-              disabled={!canGoNext}
-              className={`h-8 w-8 rounded-full border flex items-center justify-center transition-all ${
-                canGoNext
-                  ? 'bg-[#17191B] border-[#2D3134] text-[#A7ADB3] hover:text-[#F4F5F6] hover:border-[#D6FF3F]'
-                  : 'bg-[#17191B]/50 border-[#2D3134]/50 text-[#383D41] cursor-not-allowed'
-              }`}
-              title="Periode berikutnya"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
+    <div className="space-y-5 sm:space-y-6">
+      {/* Controls */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <SegmentedControl<StatsTab>
+          label="Jenis data"
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: 'nutrisi', label: 'Nutrisi', icon: <Flame className="h-4 w-4" /> },
+            { value: 'berat', label: 'Berat badan', icon: <Scale className="h-4 w-4" /> },
+          ]}
+        />
+        <SegmentedControl<Scope>
+          label="Rentang waktu"
+          size="sm"
+          value={scope}
+          onChange={(s) => {
+            setScope(s);
+            setOffset(0);
+          }}
+          options={[
+            { value: 'harian', label: 'Hari' },
+            { value: 'mingguan', label: 'Minggu' },
+            { value: 'bulanan', label: 'Bulan' },
+            { value: 'tahunan', label: 'Tahun' },
+          ]}
+          className="self-start sm:self-auto"
+        />
       </div>
 
-      {/* ================================================ */}
-      {/* TAB: BERAT BADAN                                */}
-      {/* ================================================ */}
-      {activeTab === 'berat' && (
-        <div className="space-y-5">
-          {/* Weight stats */}
-          {weightLog.length > 0 && (() => {
-            const inRange = weightLog.filter((w) => w.date >= startDateStr && w.date <= endDateStr);
-            const latest = weightLog[weightLog.length - 1];
-            const earliest = inRange[0];
-            const latestInRange = inRange[inRange.length - 1];
-            const change = earliest && latestInRange ? latestInRange.weightKg - earliest.weightKg : null;
+      <div className="flex items-center justify-between rounded-full bg-surface p-1.5 shadow-card">
+        <IconButton label="Periode sebelumnya" onClick={() => setOffset((o) => o - 1)}>
+          <ChevronLeft className="h-5 w-5" />
+        </IconButton>
+        <p className="text-sm font-bold capitalize text-ink" aria-live="polite">
+          {periodLabel}
+        </p>
+        <IconButton label="Periode berikutnya" onClick={() => setOffset((o) => Math.min(o + 1, 0))} disabled={offset >= 0}>
+          <ChevronRight className="h-5 w-5" />
+        </IconButton>
+      </div>
 
-            return (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-                <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card">
-                  <div className="text-xs font-bold text-[#747C83] uppercase tracking-wider mb-2">Terkini</div>
-                  <div className="text-2xl font-black text-[#65D99A]">{latest.weightKg.toFixed(1)} kg</div>
-                  <p className="text-[11px] text-[#A7ADB3] mt-1">{formatShortDate(latest.date)}</p>
+      {tab === 'berat' ? (
+        /* ───────────────────────── WEIGHT ───────────────────────── */
+        weightLog.length === 0 ? (
+          <EmptyState
+            icon={<Scale />}
+            title="Belum ada catatan berat"
+            description="Catat berat secara rutin (mis. tiap pagi) untuk melihat tren yang berarti."
+            action={<Button onClick={() => openWeight()}>Catat berat sekarang</Button>}
+          />
+        ) : (
+          <>
+            {(() => {
+              const latest = weightLog[weightLog.length - 1];
+              const change = weightInRange.length >= 2 ? weightInRange[weightInRange.length - 1].weightKg - weightInRange[0].weightKg : null;
+              return (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4">
+                  <Kpi label="Terkini" value={`${latest.weightKg.toFixed(1)} kg`} hint={formatShortDate(latest.date)} />
+                  <Kpi
+                    label="Perubahan periode ini"
+                    value={change === null ? '—' : `${change > 0 ? '+' : ''}${change.toFixed(1)} kg`}
+                    hint={change === null ? 'Butuh ≥2 catatan' : change < 0 ? 'Turun' : change > 0 ? 'Naik' : 'Stabil'}
+                    icon={change !== null && change !== 0 ? change < 0 ? <TrendingDown className="h-4 w-4" /> : <TrendingUp className="h-4 w-4" /> : undefined}
+                  />
+                  <Kpi label="Total catatan" value={String(weightLog.length)} hint="sejak awal" className="col-span-2 sm:col-span-1" />
                 </div>
-                {inRange.length >= 2 && (
-                  <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card">
-                    <div className="text-xs font-bold text-[#747C83] uppercase tracking-wider mb-2">Perubahan</div>
-                    <div className={`text-2xl font-black ${change !== null && change < 0 ? 'text-[#65D99A]' : 'text-[#FF6B73]'}`}>
-                      {change !== null ? `${change > 0 ? '+' : ''}${change.toFixed(1)} kg` : '—'}
-                    </div>
-                    <p className="text-[11px] text-[#A7ADB3] mt-1">dalam periode ini</p>
-                  </div>
-                )}
-                <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card">
-                  <div className="text-xs font-bold text-[#747C83] uppercase tracking-wider mb-2">Total Catatan</div>
-                  <div className="text-2xl font-black text-[#F4F5F6]">{weightLog.length}</div>
-                  <p className="text-[11px] text-[#A7ADB3] mt-1">entri berat badan</p>
-                </div>
-              </div>
-            );
-          })()}
+              );
+            })()}
 
-          {/* Weight chart */}
-          <div className="bg-[#202326] rounded-3xl p-6 border border-[#2D3134] shadow-card space-y-4">
-            <div>
-              <h3 className="text-base font-black text-[#F4F5F6]">Tren Berat Badan ({periodLabel})</h3>
-              <p className="text-xs text-[#A7ADB3]">Catat berat badan harian melalui menu Log untuk melacak perkembangan Anda</p>
-            </div>
-
-            {weightChartData.length < 2 ? (
-              <div className="h-60 flex flex-col items-center justify-center gap-3 text-[#747C83]">
-                <Scale className="h-10 w-10 opacity-30" />
-                <p className="text-sm font-semibold text-center">
-                  Belum ada data berat badan di periode ini.<br />
-                  <span className="text-xs">Catat berat Anda melalui tombol Log → Berat Badan</span>
+            <Card padding="lg">
+              <SectionHeader
+                title="Tren berat badan"
+                description={periodLabel}
+                action={
+                  <Button variant="secondary" size="sm" onClick={() => openWeight()}>
+                    Catat berat
+                  </Button>
+                }
+              />
+              {weightRows.length < 2 ? (
+                <p className="mt-6 rounded-xl bg-surface-muted p-6 text-center text-caption text-ink-muted">
+                  Butuh minimal 2 catatan di periode ini untuk menampilkan grafik. Coba rentang yang lebih panjang.
                 </p>
-              </div>
-            ) : (
-              <div className="h-64 w-full pt-2">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={weightChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#2D3134" />
-                    <XAxis dataKey="date" stroke="#747C83" fontSize={11} />
-                    <YAxis
-                      stroke="#747C83"
-                      fontSize={11}
-                      domain={['dataMin - 2', 'dataMax + 2']}
-                      tickFormatter={(v) => `${v}kg`}
-                    />
-                    <Tooltip
-                      contentStyle={{
-                        backgroundColor: '#1E2124',
-                        borderColor: '#383D41',
-                        borderRadius: '16px',
-                        boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
-                        fontSize: '12px',
-                        color: '#F4F5F6',
-                        fontWeight: 'bold',
-                      }}
-                      formatter={(val: any) => [`${val} kg`, 'Berat Badan']}
-                    />
-                    <Line
-                      type="monotone"
-                      dataKey="berat"
-                      stroke="#65D99A"
-                      strokeWidth={2.5}
-                      dot={{ r: 5, fill: '#65D99A', strokeWidth: 0 }}
-                      activeDot={{ r: 7, fill: '#D6FF3F' }}
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
-            )}
-          </div>
+              ) : (
+                <div className="mt-4 h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart data={weightRows} margin={{ top: 10, right: 8, left: -18, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={C.grid} vertical={false} />
+                      <XAxis dataKey="date" stroke={C.axis} fontSize={11} tickLine={false} axisLine={false} />
+                      <YAxis stroke={C.axis} fontSize={11} tickLine={false} axisLine={false} domain={['dataMin - 2', 'dataMax + 2']} tickFormatter={(v) => `${v}`} />
+                      <Tooltip contentStyle={tooltipStyle} formatter={(v: number) => [`${v} kg`, 'Berat']} />
+                      <Line type="monotone" dataKey="berat" stroke={palette.blue} strokeWidth={3} dot={{ r: 4, fill: palette.blue, strokeWidth: 0 }} activeDot={{ r: 6, fill: palette.primary }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </Card>
 
-          {/* Weight log table */}
-          {weightLog.length > 0 && (
-            <div className="bg-[#202326] rounded-3xl p-6 border border-[#2D3134] shadow-card">
-              <h3 className="text-base font-black text-[#F4F5F6] mb-3">Riwayat Berat Badan</h3>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
-                  <thead>
-                    <tr className="border-b border-[#2D3134] text-[#747C83] uppercase tracking-wider font-extrabold">
-                      <th className="py-3 px-3">Tanggal</th>
-                      <th className="py-3 px-3">Berat</th>
-                      <th className="py-3 px-3">Perubahan</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#2D3134]">
-                    {[...weightLog].reverse().slice(0, 20).map((w, i, arr) => {
-                      const prev = arr[i + 1];
-                      const delta = prev ? w.weightKg - prev.weightKg : null;
-                      return (
-                        <tr key={w.id} className="hover:bg-[#292D30] transition-colors">
-                          <td className="py-3 px-3 font-bold text-[#F4F5F6]">
-                            {new Date(w.date).toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
-                          </td>
-                          <td className="py-3 px-3 font-black text-[#65D99A]">{w.weightKg.toFixed(1)} kg</td>
-                          <td className="py-3 px-3">
-                            {delta !== null ? (
-                              <span className={`font-bold ${delta < 0 ? 'text-[#65D99A]' : delta > 0 ? 'text-[#FF6B73]' : 'text-[#747C83]'}`}>
-                                {delta > 0 ? '+' : ''}{delta.toFixed(1)} kg
-                              </span>
-                            ) : <span className="text-[#383D41]">—</span>}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ================================================ */}
-      {/* TAB: NUTRISI                                     */}
-      {/* ================================================ */}
-      {activeTab === 'nutrisi' && (
+            <Card padding="none">
+              <SectionHeader title="Riwayat" className="px-5 pt-5 sm:px-6" />
+              <ul className="divide-y divide-line px-5 pb-3 sm:px-6">
+                {[...weightLog].reverse().slice(0, 20).map((w, i, arr) => {
+                  const prev = arr[i + 1];
+                  const delta = prev ? w.weightKg - prev.weightKg : null;
+                  return (
+                    <li key={w.id} className="flex items-center justify-between py-3 text-sm">
+                      <span className="text-ink-soft">
+                        {new Date(`${w.date}T00:00:00`).toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+                      </span>
+                      <span className="flex items-center gap-3">
+                        {delta !== null && delta !== 0 && (
+                          <span className={cn('tabular text-caption font-semibold', delta < 0 ? 'text-success' : 'text-warning')}>
+                            {delta > 0 ? '+' : ''}
+                            {delta.toFixed(1)}
+                          </span>
+                        )}
+                        <span className="tabular font-bold text-ink">{w.weightKg.toFixed(1)} kg</span>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </Card>
+          </>
+        )
+      ) : scope === 'harian' ? (
+        /* ───────────────────────── ONE DAY ───────────────────────── */
         <>
-          {/* HARIAN: DETAIL KETERCAPAIAN */}
-          {scope === 'harian' && (
-            <div className="space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {/* Kalori Score */}
-                <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card flex flex-col justify-between">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#747C83] uppercase tracking-wider">Kalori Harian</span>
-                    <div className="h-8 w-8 rounded-full bg-[#D6FF3F]/15 flex items-center justify-center text-[#D6FF3F]">
-                      <Flame className="h-4 w-4" />
-                    </div>
-                  </div>
-                  <div className="my-2">
-                    <div className="text-2xl font-black text-[#F4F5F6]">
-                      {todayData.caloriesKcal} <span className="text-xs font-semibold text-[#747C83]">/ {targetCalories} kcal</span>
-                    </div>
-                    <div className="h-2 w-full bg-[#17191B] rounded-full overflow-hidden mt-2 border border-[#2D3134]">
-                      <div
-                        className="h-full bg-[#D6FF3F] rounded-full transition-all duration-700 shadow-neon-glow"
-                        style={{ width: `${Math.min(100, calAchievement)}%` }}
-                      />
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-bold text-[#D6FF3F]">{calAchievement}% tercapai</span>
-                </div>
-
-                {/* Protein Score */}
-                <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card flex flex-col justify-between">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#747C83] uppercase tracking-wider">Protein</span>
-                    <div className="h-8 w-8 rounded-full bg-[#77B7FF]/15 flex items-center justify-center text-[#77B7FF]">
-                      <Target className="h-4 w-4" />
-                    </div>
-                  </div>
-                  <div className="my-2">
-                    <div className="text-2xl font-black text-[#77B7FF]">
-                      {todayData.proteinG}g <span className="text-xs font-semibold text-[#747C83]">/ {targetProtein}g</span>
-                    </div>
-                    <div className="h-2 w-full bg-[#17191B] rounded-full overflow-hidden mt-2 border border-[#2D3134]">
-                      <div className="h-full bg-[#77B7FF] rounded-full transition-all duration-700" style={{ width: `${Math.min(100, proteinAchievement)}%` }} />
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-bold text-[#77B7FF]">{proteinAchievement}% tercapai</span>
-                </div>
-
-                {/* Karbohidrat Score */}
-                <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card flex flex-col justify-between">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#747C83] uppercase tracking-wider">Karbohidrat</span>
-                    <div className="h-8 w-8 rounded-full bg-[#67E8F9]/15 flex items-center justify-center text-[#67E8F9]">
-                      <Target className="h-4 w-4" />
-                    </div>
-                  </div>
-                  <div className="my-2">
-                    <div className="text-2xl font-black text-[#67E8F9]">
-                      {todayData.carbsG}g <span className="text-xs font-semibold text-[#747C83]">/ {targetCarbs}g</span>
-                    </div>
-                    <div className="h-2 w-full bg-[#17191B] rounded-full overflow-hidden mt-2 border border-[#2D3134]">
-                      <div className="h-full bg-[#67E8F9] rounded-full transition-all duration-700" style={{ width: `${Math.min(100, carbsAchievement)}%` }} />
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-bold text-[#67E8F9]">{carbsAchievement}% tercapai</span>
-                </div>
-
-                {/* Lemak Score */}
-                <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card flex flex-col justify-between">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#747C83] uppercase tracking-wider">Lemak</span>
-                    <div className="h-8 w-8 rounded-full bg-[#C4B5FD]/15 flex items-center justify-center text-[#C4B5FD]">
-                      <Target className="h-4 w-4" />
-                    </div>
-                  </div>
-                  <div className="my-2">
-                    <div className="text-2xl font-black text-[#C4B5FD]">
-                      {todayData.fatG}g <span className="text-xs font-semibold text-[#747C83]">/ {targetFat}g</span>
-                    </div>
-                    <div className="h-2 w-full bg-[#17191B] rounded-full overflow-hidden mt-2 border border-[#2D3134]">
-                      <div className="h-full bg-[#C4B5FD] rounded-full transition-all duration-700" style={{ width: `${Math.min(100, fatAchievement)}%` }} />
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-bold text-[#C4B5FD]">{fatAchievement}% tercapai</span>
-                </div>
-              </div>
+          <div className="grid gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-4">
+            {[
+              { label: 'Kalori', value: day.caloriesKcal, target: t.calories, unit: 'kcal', color: palette.primary },
+              ...MACROS.map((m) => ({
+                label: m.label,
+                value: m.key === 'protein' ? day.proteinG : m.key === 'carbs' ? day.carbsG : day.fatG,
+                target: t[m.key],
+                unit: 'g',
+                color: m.color,
+              })),
+            ].map((x) => {
+              const pct = Math.round((x.value / Math.max(1, x.target)) * 100);
+              return (
+                <Card key={x.label}>
+                  <p className="text-caption font-semibold text-ink-muted">{x.label}</p>
+                  <p className="tabular mt-1 text-h2 font-extrabold text-ink">
+                    {formatNumber(Math.round(x.value))}
+                    <span className="ml-1 text-caption font-semibold text-ink-muted">
+                      / {formatNumber(x.target)} {x.unit}
+                    </span>
+                  </p>
+                  <ProgressBar value={pct} color={x.color} height="md" className="mt-3" />
+                  <p className="tabular mt-2 text-label font-semibold text-ink-muted">{pct}% dari target</p>
+                </Card>
+              );
+            })}
+          </div>
+          <Card className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-ink-soft">
+              {day.entryCount > 0 ? `${day.entryCount} item tercatat di hari ini.` : 'Belum ada catatan di hari ini.'}
+            </p>
+            <div className="flex gap-2">
+              {day.entryCount === 0 && (
+                <Button variant="secondary" onClick={() => openLog({ date: day.date })}>
+                  Catat untuk hari ini
+                </Button>
+              )}
+              <Button variant="outline" rightIcon={<ArrowRight className="h-4 w-4" />} onClick={() => router.push(`/?date=${day.date}`)}>
+                Buka di Beranda
+              </Button>
             </div>
-          )}
-
-          {/* KPI CARDS (Mingguan, Bulanan, Tahunan) */}
-          {scope !== 'harian' && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#747C83] uppercase tracking-wider">Rata-rata Kalori</span>
-                  <Flame className="h-4 w-4 text-[#D6FF3F]" />
-                </div>
-                <div className="mt-2 text-2xl font-black text-[#F4F5F6]">
-                  {formatNumber(avgCalories)}{' '}
-                  <span className="text-xs font-normal text-[#747C83]">kcal/hari</span>
-                </div>
-                <p className="mt-1 text-[11px] text-[#A7ADB3]">Target: {formatNumber(Math.round(targetCalories))} kcal</p>
-              </div>
-
-              <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#747C83] uppercase tracking-wider">Tingkat Kepatuhan</span>
-                  <Award className="h-4 w-4 text-[#65D99A]" />
-                </div>
-                <div className="mt-2 text-2xl font-black text-[#65D99A]">{adherenceRate}%</div>
-                <p className="mt-1 text-[11px] text-[#A7ADB3]">{daysOnTarget} dari {trackedCount} hari dalam target</p>
-              </div>
-
-              <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#747C83] uppercase tracking-wider">Rata-rata Protein</span>
-                  <div className="h-2 w-2 rounded-full bg-[#77B7FF]" />
-                </div>
-                <div className="mt-2 text-2xl font-black text-[#77B7FF]">
-                  {avgProtein} <span className="text-xs font-normal text-[#747C83]">g/hari</span>
-                </div>
-                <p className="mt-1 text-[11px] text-[#A7ADB3]">Target: {Math.round(targetProtein)} g/hari</p>
-              </div>
-
-              <div className="bg-[#202326] rounded-3xl p-5 border border-[#2D3134] shadow-card">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#747C83] uppercase tracking-wider">Hari Aktif</span>
-                  <Calendar className="h-4 w-4 text-[#D6FF3F]" />
-                </div>
-                <div className="mt-2 text-2xl font-black text-[#F4F5F6]">
-                  {trackedCount}{' '}
-                  <span className="text-xs font-normal text-[#747C83]">
-                    / {scope === 'tahunan' ? '12 bulan' : `${totalDays} hari`}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-[#A7ADB3]">Konsistensi pencatatan buku harian</p>
-              </div>
-            </div>
-          )}
-
-          {/* PRIMARY CHART: ASUPAN KALORI VS TARGET */}
-          <div className="bg-[#202326] rounded-3xl p-6 border border-[#2D3134] shadow-card space-y-4">
-            <div>
-              <h3 className="text-base font-black text-[#F4F5F6]">
-                Tren Asupan Kalori vs Target ({periodLabel})
-              </h3>
-              <p className="text-xs text-[#A7ADB3]">
-                {scope === 'tahunan'
-                  ? 'Klik batang bulan untuk melihat detail statistik bulan tersebut'
-                  : scope === 'bulanan'
-                  ? 'Klik batang hari untuk melihat detail harian'
-                  : 'Garis putus-putus menunjukkan target kalori Anda'}{' '}
-                ({formatNumber(Math.round(targetCalories))} kcal)
-              </p>
-            </div>
-
-            <div className="h-72 w-full pt-2">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={chartData}
-                  margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
-                  onClick={scope === 'tahunan' ? handleYearBarClick : handleBarClick}
-                  style={{ cursor: scope !== 'harian' && scope !== 'mingguan' ? 'pointer' : 'default' }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="#2D3134" />
-                  <XAxis dataKey="date" stroke="#747C83" fontSize={11} />
-                  <YAxis stroke="#747C83" fontSize={11} domain={[0, 'dataMax + 400']} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#1E2124',
-                      borderColor: '#383D41',
-                      borderRadius: '16px',
-                      boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
-                      fontSize: '12px',
-                      color: '#F4F5F6',
-                      fontWeight: 'bold',
-                    }}
-                    formatter={(val: any) => [`${formatNumber(val)} kcal`, 'Kalori']}
-                  />
-                  <ReferenceLine
-                    y={targetCalories}
-                    stroke="#FFBF69"
-                    strokeDasharray="4 4"
-                    strokeWidth={2}
-                    label={{ value: 'Target', fill: '#FFBF69', fontSize: 10, position: 'right' }}
-                  />
-                  <Bar dataKey="kalori" radius={[8, 8, 0, 0]} maxBarSize={48}>
-                    {chartData.map((entry, index) => (
-                      <Cell
-                        key={`cell-${index}`}
-                        fill={
-                          entry.kalori === 0
-                            ? '#2D3134'
-                            : entry.kalori > targetCalories * 1.1
-                            ? '#FF6B73'
-                            : entry.kalori >= targetCalories * 0.9
-                            ? '#65D99A'
-                            : '#D6FF3F'
-                        }
-                      />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-
-            {/* Legend for yearly drill-down hint */}
-            {scope === 'tahunan' && (
-              <div className="flex items-center gap-4 text-[10px] text-[#747C83] pt-1 flex-wrap">
-                <span className="flex items-center gap-1.5"><span className="inline-block w-3 h-3 rounded-sm bg-[#65D99A]" /> Dalam target</span>
-                <span className="flex items-center gap-1.5"><span className="inline-block w-3 h-3 rounded-sm bg-[#D6FF3F]" /> Di bawah target</span>
-                <span className="flex items-center gap-1.5"><span className="inline-block w-3 h-3 rounded-sm bg-[#FF6B73]" /> Melebihi target</span>
-                <span className="flex items-center gap-1.5"><span className="inline-block w-3 h-3 rounded-sm bg-[#2D3134]" /> Tidak ada data</span>
-                <span className="ml-auto text-[#D6FF3F] font-bold">💡 Klik bulan untuk drill-down</span>
-              </div>
-            )}
-            {scope === 'bulanan' && (
-              <p className="text-[10px] text-[#D6FF3F] font-bold">
-                💡 Klik batang tanggal untuk melihat detail harian
-              </p>
-            )}
+          </Card>
+        </>
+      ) : (
+        /* ───────────────────────── PERIOD ───────────────────────── */
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+            <Kpi label="Rata-rata kalori" value={formatNumber(avg('caloriesKcal'))} unit="kcal/hari" hint={`Target ${formatNumber(t.calories)}`} icon={<Flame className="h-4 w-4" />} />
+            <Kpi label="Hari sesuai target" value={`${adherence}%`} hint={`${daysOnTarget} dari ${tracked.length} hari tercatat`} icon={<Target className="h-4 w-4" />} />
+            <Kpi label="Rata-rata protein" value={String(avg('proteinG'))} unit="g/hari" hint={`Target ${t.protein} g`} />
+            <Kpi
+              label="Hari tercatat"
+              value={String(tracked.length)}
+              unit={`/ ${days.length}`}
+              hint="Konsistensi pencatatan"
+              icon={<CalendarCheck className="h-4 w-4" />}
+            />
           </div>
 
-          {/* SECONDARY CHART: DISTRIBUSI MAKRONUTRIEN */}
-          <div className="bg-[#202326] rounded-3xl p-6 border border-[#2D3134] shadow-card space-y-4">
-            <div>
-              <h3 className="text-base font-black text-[#F4F5F6]">Distribusi Makronutrien ({periodLabel})</h3>
-              <p className="text-xs text-[#A7ADB3]">Komposisi Protein, Karbohidrat, dan Lemak Sehat dalam satuan gram</p>
-            </div>
+          {tracked.length === 0 ? (
+            <EmptyState
+              icon={<Flame />}
+              title="Belum ada catatan di periode ini"
+              description="Grafik akan muncul setelah Anda mencatat makanan."
+              action={<Button onClick={() => openLog()}>Catat makanan</Button>}
+            />
+          ) : (
+            <>
+              <Card padding="lg">
+                <SectionHeader
+                  title="Kalori vs target"
+                  description={scope === 'tahunan' ? 'Rata-rata harian per bulan · ketuk batang untuk detail bulan' : 'Ketuk batang untuk melihat detail hari'}
+                />
+                <div className="mt-4 h-72">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={rows}
+                      margin={{ top: 10, right: 8, left: -18, bottom: 0 }}
+                      onClick={(d: any) => d?.activePayload?.[0] && drill(d.activePayload[0].payload)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke={C.grid} vertical={false} />
+                      <XAxis dataKey="date" stroke={C.axis} fontSize={11} tickLine={false} axisLine={false} interval="preserveStartEnd" />
+                      <YAxis stroke={C.axis} fontSize={11} tickLine={false} axisLine={false} />
+                      <Tooltip cursor={{ fill: 'rgba(160,133,255,0.12)' }} contentStyle={tooltipStyle} formatter={(v: number) => [`${formatNumber(v)} kcal`, 'Kalori']} />
+                      <ReferenceLine y={t.calories} stroke={C.target} strokeDasharray="5 5" strokeWidth={1.5} label={{ value: 'Target', fill: C.axis, fontSize: 10, position: 'insideTopRight' }} />
+                      <Bar dataKey="kalori" radius={[8, 8, 8, 8]} maxBarSize={40}>
+                        {rows.map((r, i) => (
+                          <Cell key={i} fill={status(r.kalori, t.calories).color} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+                <ul className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-label text-ink-muted">
+                  {[
+                    [C.onTarget, 'Sesuai target (±10%)'],
+                    [C.under, 'Di bawah'],
+                    [C.over, 'Melebihi'],
+                    [C.empty, 'Tidak ada data'],
+                  ].map(([c, l]) => (
+                    <li key={l} className="flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: c }} aria-hidden />
+                      {l}
+                    </li>
+                  ))}
+                </ul>
+              </Card>
 
-            <div className="h-64 w-full pt-2">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#2D3134" />
-                  <XAxis dataKey="date" stroke="#747C83" fontSize={11} />
-                  <YAxis stroke="#747C83" fontSize={11} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#1E2124',
-                      borderColor: '#383D41',
-                      borderRadius: '16px',
-                      boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
-                      fontSize: '12px',
-                      color: '#F4F5F6',
-                    }}
-                  />
-                  <Legend />
-                  <Area type="monotone" dataKey="protein" name="Protein (g)" stackId="1" stroke="#77B7FF" fill="#77B7FF" fillOpacity={0.4} />
-                  <Area type="monotone" dataKey="karbo" name="Karbohidrat (g)" stackId="1" stroke="#67E8F9" fill="#67E8F9" fillOpacity={0.4} />
-                  <Area type="monotone" dataKey="lemak" name="Lemak (g)" stackId="1" stroke="#C4B5FD" fill="#C4B5FD" fillOpacity={0.4} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
+              <Card padding="lg">
+                <SectionHeader title="Komposisi makro" description="Gram per hari" />
+                <div className="mt-4 h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={macroRows} margin={{ top: 10, right: 8, left: -18, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke={C.grid} vertical={false} />
+                      <XAxis dataKey="date" stroke={C.axis} fontSize={11} tickLine={false} axisLine={false} interval="preserveStartEnd" />
+                      <YAxis stroke={C.axis} fontSize={11} tickLine={false} axisLine={false} />
+                      <Tooltip contentStyle={tooltipStyle} />
+                      <Area type="monotone" dataKey="protein" name="Protein (g)" stackId="1" stroke={MACROS[0].color} fill={MACROS[0].color} fillOpacity={0.35} />
+                      <Area type="monotone" dataKey="karbo" name="Karbo (g)" stackId="1" stroke={MACROS[1].color} fill={MACROS[1].color} fillOpacity={0.3} />
+                      <Area type="monotone" dataKey="lemak" name="Lemak (g)" stackId="1" stroke={MACROS[2].color} fill={MACROS[2].color} fillOpacity={0.3} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+                <ul className="mt-3 flex gap-4 text-label text-ink-muted">
+                  {MACROS.map((m) => (
+                    <li key={m.key} className="flex items-center gap-1.5">
+                      <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: m.color }} aria-hidden />
+                      {m.label}
+                    </li>
+                  ))}
+                </ul>
+              </Card>
 
-          {/* DATA TABLE */}
-          <div className="bg-[#202326] rounded-3xl p-6 border border-[#2D3134] shadow-card">
-            <h3 className="text-base font-black text-[#F4F5F6] mb-3">Tabel Ringkasan Data &amp; Ketercapaian</h3>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead>
-                  <tr className="border-b border-[#2D3134] text-[#747C83] uppercase tracking-wider font-extrabold">
-                    <th className="py-3 px-3">Periode / Tanggal</th>
-                    <th className="py-3 px-3">Kalori</th>
-                    <th className="py-3 px-3">Protein</th>
-                    <th className="py-3 px-3">Karbo</th>
-                    <th className="py-3 px-3">Lemak</th>
-                    <th className="py-3 px-3">Status Target</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#2D3134]">
-                  {chartData.map((row) => {
-                    const isHit = row.kalori >= targetCalories * 0.9 && row.kalori <= targetCalories * 1.1;
-                    const isOver = row.kalori > targetCalories * 1.1;
-                    const isEmpty = row.kalori === 0;
-
-                    return (
-                      <tr
-                        key={row.date}
-                        onClick={() => {
-                          if (scope === 'tahunan' && row.monthIndex !== undefined) {
-                            const monthOffset = ((row.year ?? new Date().getFullYear()) - new Date().getFullYear()) * 12 + (row.monthIndex ?? 0) - new Date().getMonth();
-                            setScope('bulanan');
-                            setOffset(monthOffset);
-                          } else if ((scope === 'bulanan' || scope === 'mingguan') && row.rawDate) {
-                            setScope('harian');
-                            const d1 = new Date(row.rawDate + 'T00:00:00');
-                            const d2 = new Date(today() + 'T00:00:00');
-                            const diffDays = Math.round((d1.getTime() - d2.getTime()) / (1000 * 60 * 60 * 24));
-                            setOffset(diffDays);
-                            if (onSelectDate) onSelectDate(row.rawDate);
-                          } else if (row.rawDate && onSelectDate) {
-                            onSelectDate(row.rawDate);
-                          }
-                        }}
-                        className="hover:bg-[#292D30] cursor-pointer transition-colors"
-                      >
-                        <td className="py-3 px-3 font-bold text-[#F4F5F6]">{row.date}</td>
-                        <td className="py-3 px-3 font-black text-[#D6FF3F]">{isEmpty ? '—' : `${formatNumber(row.kalori)} kcal`}</td>
-                        <td className="py-3 px-3 font-semibold text-[#77B7FF]">{isEmpty ? '—' : `${row.protein}g`}</td>
-                        <td className="py-3 px-3 font-semibold text-[#67E8F9]">{isEmpty ? '—' : `${row.karbo}g`}</td>
-                        <td className="py-3 px-3 font-semibold text-[#C4B5FD]">{isEmpty ? '—' : `${row.lemak}g`}</td>
-                        <td className="py-3 px-3">
-                          {isEmpty ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#2D3134]/50 text-[#747C83]">
-                              Tidak Ada Data
-                            </span>
-                          ) : (
-                            <span
-                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                                isHit
-                                  ? 'bg-[#65D99A]/15 text-[#65D99A]'
-                                  : isOver
-                                  ? 'bg-[#FF6B73]/15 text-[#FF6B73]'
-                                  : 'bg-[#D6FF3F]/15 text-[#D6FF3F]'
-                              }`}
-                            >
-                              {isHit ? 'Tepat Target' : isOver ? 'Melebihi' : 'Kurang'}
-                            </span>
-                          )}
-                        </td>
+              <Card padding="none">
+                <SectionHeader title="Rincian" description="Ketuk baris untuk detail" className="px-5 pt-5 sm:px-6" />
+                <div className="mt-2 overflow-x-auto px-2 pb-2 sm:px-3">
+                  <table className="w-full min-w-[520px] text-left text-sm">
+                    <thead>
+                      <tr className="text-label font-semibold text-ink-muted">
+                        <th className="px-3 py-2">{scope === 'tahunan' ? 'Bulan' : 'Tanggal'}</th>
+                        <th className="px-3 py-2 text-right">Kalori</th>
+                        <th className="px-3 py-2 text-right">Protein</th>
+                        <th className="px-3 py-2 text-right">Karbo</th>
+                        <th className="px-3 py-2 text-right">Lemak</th>
+                        <th className="px-3 py-2">Status</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                    </thead>
+                    <tbody className="tabular">
+                      {rows.map((r) => {
+                        const s = status(r.kalori, t.calories);
+                        const empty = r.kalori === 0;
+                        return (
+                          <tr
+                            key={r.rawDate}
+                            onClick={() => drill(r)}
+                            onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && drill(r)}
+                            tabIndex={0}
+                            className="cursor-pointer border-t border-line transition-colors hover:bg-surface-muted focus-visible:bg-surface-muted focus-visible:outline-none"
+                          >
+                            <td className="px-3 py-3 font-semibold text-ink">{r.date}</td>
+                            <td className="px-3 py-3 text-right font-bold text-ink">{empty ? '—' : formatNumber(r.kalori)}</td>
+                            <td className="px-3 py-3 text-right text-ink-soft">{empty ? '—' : `${r.protein}g`}</td>
+                            <td className="px-3 py-3 text-right text-ink-soft">{empty ? '—' : `${r.karbo}g`}</td>
+                            <td className="px-3 py-3 text-right text-ink-soft">{empty ? '—' : `${r.lemak}g`}</td>
+                            <td className="px-3 py-3">
+                              <Badge tone={s.tone}>{s.label}</Badge>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            </>
+          )}
         </>
       )}
     </div>
+  );
+}
+
+function Kpi({ label, value, unit, hint, icon, className }: { label: string; value: string; unit?: string; hint?: string; icon?: React.ReactNode; className?: string }) {
+  return (
+    <Card padding="sm" className={cn('sm:p-5', className)}>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-caption font-semibold text-ink-muted">{label}</p>
+        {icon && <span className="text-primary">{icon}</span>}
+      </div>
+      <p className="tabular mt-1 text-h2 font-extrabold text-ink">
+        {value}
+        {unit && <span className="ml-1 text-caption font-semibold text-ink-muted">{unit}</span>}
+      </p>
+      {hint && <p className="mt-0.5 text-label text-ink-muted">{hint}</p>}
+    </Card>
   );
 }
