@@ -1,99 +1,113 @@
 'use client';
 
-import React, { useEffect } from 'react';
-import { CheckCircle, XCircle, AlertTriangle, Info, X } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { createContext, useCallback, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
+import { cn, generateId } from '@/lib/utils';
 import type { ToastMessage } from '@/types';
 
-const toastIcons = {
-  success: CheckCircle,
-  error: XCircle,
-  warning: AlertTriangle,
-  info: Info,
-};
+type NewToast = Omit<ToastMessage, 'id'>;
 
-const toastStyles = {
-  success: 'border-success/30 bg-success/10',
-  error: 'border-danger/30 bg-danger/10',
-  warning: 'border-warning/30 bg-warning/10',
-  info: 'border-info/30 bg-info/10',
-};
-
-const iconStyles = {
-  success: 'text-success',
-  error: 'text-danger',
-  warning: 'text-warning',
-  info: 'text-info',
-};
-
-// ─── Single Toast ─────────────────────────────────────────────────────────────
-
-interface ToastItemProps {
-  toast: ToastMessage;
-  onRemove: (id: string) => void;
-  key?: string;
+export interface ToastApi {
+  addToast: (toast: NewToast) => string;
+  removeToast: (id: string) => void;
+  showSuccess: (title: string, description?: string, action?: ToastMessage['action']) => string;
+  showError: (title: string, description?: string) => string;
+  showWarning: (title: string, description?: string) => string;
+  showInfo: (title: string, description?: string) => string;
 }
 
-function ToastItem({ toast, onRemove }: ToastItemProps) {
-  const Icon = toastIcons[toast.type];
+export const ToastContext = createContext<ToastApi | null>(null);
 
-  return (
-    <div
-      role="alert"
-      aria-live="polite"
-      className={cn(
-        'flex items-start gap-3 w-full max-w-sm',
-        'bg-surface-elevated border rounded-[14px] p-4 shadow-elevated',
-        'animate-toast-in',
-        toastStyles[toast.type],
-      )}
-    >
-      <Icon size={18} className={cn('shrink-0 mt-0.5', iconStyles[toast.type])} />
+const icons = { success: CheckCircle2, error: XCircle, warning: AlertTriangle, info: Info };
+const iconTone = {
+  success: 'bg-success-soft text-success',
+  error: 'bg-danger-soft text-danger',
+  warning: 'bg-warning-soft text-warning',
+  info: 'bg-primary-50 text-primary',
+};
 
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-semibold text-text-primary">{toast.title}</p>
-        {toast.description && (
-          <p className="text-xs text-text-secondary mt-0.5">{toast.description}</p>
-        )}
-      </div>
+/** App-wide toasts. Rendered once, above the bottom nav on mobile and top-right on desktop. */
+export function ToastProvider({ children }: { children: React.ReactNode }) {
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const timers = useRef(new Map<string, number>());
 
-      <button
-        onClick={() => onRemove(toast.id)}
-        aria-label="Tutup notifikasi"
-        className="shrink-0 p-0.5 text-text-muted hover:text-text-primary transition-colors"
-      >
-        <X size={14} />
-      </button>
-    </div>
+  const removeToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+    const timer = timers.current.get(id);
+    if (timer) window.clearTimeout(timer);
+    timers.current.delete(id);
+  }, []);
+
+  const addToast = useCallback(
+    (toast: NewToast) => {
+      const id = generateId();
+      const duration = toast.duration ?? (toast.action ? 6000 : 3800);
+      setToasts((prev) => [...prev.slice(-2), { ...toast, id, duration }]);
+      timers.current.set(id, window.setTimeout(() => removeToast(id), duration));
+      return id;
+    },
+    [removeToast],
   );
-}
 
-// ─── Toast Container ──────────────────────────────────────────────────────────
-
-interface ToastContainerProps {
-  toasts: ToastMessage[];
-  onRemove?: (id: string) => void;
-  onClose?: (id: string) => void;
-}
-
-export function ToastContainer({ toasts, onRemove, onClose }: ToastContainerProps) {
-  if (toasts.length === 0) return null;
-  const handleRemove = onRemove ?? onClose ?? (() => {});
+  const api = useMemo<ToastApi>(
+    () => ({
+      addToast,
+      removeToast,
+      showSuccess: (title, description, action) => addToast({ type: 'success', title, description, action }),
+      showError: (title, description) => addToast({ type: 'error', title, description }),
+      showWarning: (title, description) => addToast({ type: 'warning', title, description }),
+      showInfo: (title, description) => addToast({ type: 'info', title, description }),
+    }),
+    [addToast, removeToast],
+  );
 
   return (
-    <div
-      aria-label="Notifikasi"
-      className={cn(
-        'fixed z-[500] flex flex-col gap-2',
-        // Mobile: bottom center above navigation
-        'bottom-20 left-4 right-4',
-        // Desktop: top right
-        'sm:bottom-auto sm:top-4 sm:right-4 sm:left-auto sm:w-auto',
-      )}
-    >
-      {toasts.map(t => (
-        <ToastItem key={t.id} toast={t} onRemove={handleRemove} />
-      ))}
-    </div>
+    <ToastContext.Provider value={api}>
+      {children}
+      <div
+        aria-live="polite"
+        aria-label="Notifikasi"
+        className="pointer-events-none fixed inset-x-4 bottom-[6.5rem] z-[80] flex flex-col items-center gap-2 sm:inset-x-auto sm:bottom-auto sm:right-6 sm:top-6 sm:items-end lg:bottom-auto"
+      >
+        {toasts.map((t) => {
+          const Icon = icons[t.type];
+          return (
+            <div
+              key={t.id}
+              role={t.type === 'error' ? 'alert' : 'status'}
+              className="pointer-events-auto flex w-full max-w-sm animate-pop-in items-start gap-3 rounded-xl border border-line bg-surface p-3.5 pr-2.5 shadow-raised"
+            >
+              <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-full', iconTone[t.type])}>
+                <Icon className="h-4 w-4" aria-hidden />
+              </span>
+              <div className="min-w-0 flex-1 pt-0.5">
+                <p className="text-sm font-bold text-ink">{t.title}</p>
+                {t.description && <p className="mt-0.5 text-caption text-ink-muted">{t.description}</p>}
+              </div>
+              {t.action && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    t.action?.onClick();
+                    removeToast(t.id);
+                  }}
+                  className="shrink-0 self-center rounded-full px-3 py-1.5 text-sm font-bold text-primary hover:bg-primary-50"
+                >
+                  {t.action.label}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => removeToast(t.id)}
+                aria-label="Tutup notifikasi"
+                className="shrink-0 rounded-full p-1.5 text-ink-faint hover:bg-surface-muted hover:text-ink"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </ToastContext.Provider>
   );
 }

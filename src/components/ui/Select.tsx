@@ -1,13 +1,13 @@
 'use client';
 
-import { forwardRef } from 'react';
+import { forwardRef, useId } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { ChevronDown, AlertCircle } from 'lucide-react';
+import { Field, fieldClass } from './Input';
 
 interface SelectOption {
   value: string;
   label: string;
-  description?: string;
 }
 
 interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'children'> {
@@ -18,38 +18,20 @@ interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>
   placeholder?: string;
 }
 
+/** Native select (best on mobile) styled to match the input fields. */
 export const Select = forwardRef<HTMLSelectElement, SelectProps>(
-  (
-    { label, options, error, hint, placeholder, id, className, required, disabled, ...props },
-    ref,
-  ) => {
-    const inputId = id ?? (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
-
+  ({ label, options, error, hint, placeholder, id, className, required, ...props }, ref) => {
+    const autoId = useId();
+    const inputId = id ?? autoId;
     return (
-      <div className="flex flex-col gap-1.5">
-        {label && (
-          <label htmlFor={inputId} className="text-sm font-medium text-text-secondary">
-            {label}
-            {required && <span className="text-danger ml-0.5">*</span>}
-          </label>
-        )}
-
+      <Field label={label} hint={hint} error={error} required={required} htmlFor={inputId}>
         <div className="relative">
           <select
             ref={ref}
             id={inputId}
-            disabled={disabled}
-            aria-required={required}
-            aria-invalid={!!error}
-            className={cn(
-              'w-full appearance-none bg-surface border rounded-[12px] px-4 py-2.5 pr-10',
-              'text-sm text-text-primary',
-              'transition-colors duration-150 outline-none cursor-pointer',
-              'border-border focus:border-accent focus:ring-1 focus:ring-accent',
-              'disabled:opacity-50 disabled:cursor-not-allowed',
-              error && 'border-danger focus:border-danger focus:ring-danger',
-              className,
-            )}
+            required={required}
+            aria-invalid={!!error || undefined}
+            className={cn(fieldClass, 'h-12 cursor-pointer appearance-none pr-11', className)}
             {...props}
           >
             {placeholder && (
@@ -57,29 +39,19 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
                 {placeholder}
               </option>
             )}
-            {options.map(opt => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
+            {options.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
               </option>
             ))}
           </select>
-
           <ChevronDown
-            size={16}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-text-muted pointer-events-none"
+            className="pointer-events-none absolute right-4 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+            aria-hidden
           />
         </div>
-
-        {error && (
-          <p role="alert" className="flex items-center gap-1.5 text-xs text-danger">
-            <AlertCircle size={12} />
-            {error}
-          </p>
-        )}
-        {hint && !error && <p className="text-xs text-text-muted">{hint}</p>}
-      </div>
+      </Field>
     );
   },
 );
-
 Select.displayName = 'Select';

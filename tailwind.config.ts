@@ -1,113 +1,107 @@
 import type { Config } from 'tailwindcss';
+import { palette as p } from './src/lib/theme';
 
+/**
+ * NUTRACK design tokens — "Calm Lavender".
+ * Colors come from src/lib/theme.ts (shared with SVG/chart code).
+ * See docs/redesign/README.md → "Design system" for usage rules.
+ */
 const config: Config = {
-  content: [
-    './src/pages/**/*.{js,ts,jsx,tsx,mdx}',
-    './src/components/**/*.{js,ts,jsx,tsx,mdx}',
-    './src/features/**/*.{js,ts,jsx,tsx,mdx}',
-    './src/app/**/*.{js,ts,jsx,tsx,mdx}',
-  ],
+  content: ['./src/**/*.{js,ts,jsx,tsx,mdx}'],
   theme: {
     extend: {
       colors: {
-        bg: '#17191B',
-        'bg-alt': '#1E2124',
+        canvas: p.canvas, // app background (off-white with a lavender tint)
+        night: p.night, // camera viewfinder only
         surface: {
-          DEFAULT: '#202326',
-          elevated: '#292D30',
-          hover: '#303539',
-          dark: '#121416',
+          DEFAULT: p.white, // cards, sheets
+          muted: p.surfaceMuted, // light lavender wells, inactive chips
+          sunken: p.track, // progress tracks, skeletons
         },
-        border: {
-          DEFAULT: '#383D41',
-          subtle: '#2D3134',
+        line: { DEFAULT: p.line, strong: p.lineStrong },
+        ink: {
+          DEFAULT: p.ink, // headings, primary text
+          soft: p.inkSoft, // body text
+          muted: p.inkMuted, // supporting text (≥4.5:1 on white)
+          faint: p.inkFaint, // placeholders, disabled — never for essential text
         },
-        'text-primary': '#F4F5F6',
-        'text-secondary': '#A7ADB3',
-        'text-muted': '#747C83',
-        accent: {
-          DEFAULT: '#D6FF3F',
-          hover: '#C7F02D',
-          contrast: '#17191B',
-          soft: 'rgba(214, 255, 63, 0.15)',
+        primary: {
+          DEFAULT: p.primary, // Deep Purple — primary actions (white text 5.7:1)
+          hover: p.primaryHover,
+          soft: p.primarySoft, // Primary Purple — progress, illustration
+          50: p.primary50, // Light Lavender
+          100: p.primary100, // Soft Lavender
+          200: p.primary200,
+          400: p.primary400,
+          700: p.primary700, // purple text on lavender
         },
-        brand: {
-          DEFAULT: '#D6FF3F',
-          dark: '#9AC600',
-          soft: 'rgba(214, 255, 63, 0.12)',
-        },
-        success: '#65D99A',
-        warning: '#FFBF69',
-        danger: '#FF6B73',
-        info: '#77B7FF',
-        carb: '#67E8F9',
-        protein: '#77B7FF',
-        fat: '#C4B5FD',
-        chart: {
-          calories: '#D6FF3F',
-          protein: '#77B7FF',
-          carbs: '#67E8F9',
-          fat: '#C4B5FD',
-        },
+        blue: { DEFAULT: p.blue, soft: p.blueSoft },
+        cyan: { DEFAULT: p.cyan, soft: p.cyanSoft },
+        // Semantic — text values are darkened to pass WCAG AA (≥4.5:1) on their soft fills.
+        success: { DEFAULT: p.success, soft: p.successSoft, bright: p.successBright },
+        warning: { DEFAULT: p.warning, soft: p.warningSoft, bright: p.warningBright },
+        danger: { DEFAULT: p.danger, soft: p.dangerSoft, muted: p.dangerMuted, bright: p.dangerBright },
+        info: { DEFAULT: p.info, soft: p.infoSoft },
+        // Data
+        protein: p.protein,
+        carbs: p.carbs,
+        fat: p.fat,
       },
       fontFamily: {
-        // SF Pro (via -apple-system) on Apple devices, Segoe UI on Windows, Helvetica Neue / Arial elsewhere
-        sans: [
-          '-apple-system',
-          'BlinkMacSystemFont',
-          "'SF Pro Display'",
-          "'SF Pro Text'",
-          "'Segoe UI Variable'",
-          "'Segoe UI'",
-          "'Helvetica Neue'",
-          'Helvetica',
-          'Arial',
-          'sans-serif',
-        ],
+        sans: ['var(--font-manrope)', 'Manrope', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
       },
       fontSize: {
-        display: ['38px', { lineHeight: '1.1', fontWeight: '800' }],
-        h1: ['30px', { lineHeight: '1.2', fontWeight: '700' }],
-        h2: ['23px', { lineHeight: '1.3', fontWeight: '700' }],
-        h3: ['19px', { lineHeight: '1.4', fontWeight: '600' }],
-        'body-lg': ['16px', { lineHeight: '1.6', fontWeight: '400' }],
-        body: ['14px', { lineHeight: '1.6', fontWeight: '400' }],
-        caption: ['12px', { lineHeight: '1.5', fontWeight: '400' }],
+        display: ['2.25rem', { lineHeight: '1.1', letterSpacing: '-0.03em' }], // 36 — hero numbers
+        h1: ['1.625rem', { lineHeight: '1.2', letterSpacing: '-0.02em' }], // 26 — page title
+        h2: ['1.25rem', { lineHeight: '1.3', letterSpacing: '-0.015em' }], // 20 — dialog title, KPI
+        h3: ['1.0625rem', { lineHeight: '1.35', letterSpacing: '-0.01em' }], // 17 — section/card title
+        body: ['0.9375rem', { lineHeight: '1.55' }], // 15 — body
+        sm: ['0.875rem', { lineHeight: '1.5' }], // 14 — dense body, buttons
+        caption: ['0.8125rem', { lineHeight: '1.45' }], // 13 — supporting text
+        label: ['0.75rem', { lineHeight: '1.35', letterSpacing: '0.01em' }], // 12 — field labels, meta
+        micro: ['0.6875rem', { lineHeight: '1.3', letterSpacing: '0.02em' }], // 11 — nav labels only
       },
       borderRadius: {
         sm: '10px',
-        DEFAULT: '14px',
-        md: '18px',
-        lg: '22px',
-        xl: '26px',
-        '2xl': '30px',
-        full: '9999px',
+        md: '14px', // inputs, thumbnails
+        lg: '18px',
+        xl: '22px', // list rows, toasts
+        '2xl': '28px', // cards
+        '3xl': '32px', // sheets
       },
       boxShadow: {
-        card: '0 2px 8px rgba(0, 0, 0, 0.35)',
-        elevated: '0 6px 20px rgba(0, 0, 0, 0.5)',
-        modal: '0 12px 40px rgba(0, 0, 0, 0.7)',
-        'neon-glow': '0 0 20px rgba(214, 255, 63, 0.35)',
-        'neon-glow-lg': '0 0 35px rgba(214, 255, 63, 0.5)',
-        'blue-glow': '0 0 20px rgba(103, 232, 249, 0.35)',
-        'focus-accent': '0 0 0 2px #D6FF3F',
-        inner: 'inset 0 2px 4px rgba(0, 0, 0, 0.4)',
+        card: '0 1px 2px rgba(31,32,36,0.04), 0 6px 20px -10px rgba(76,46,170,0.14)',
+        raised: '0 2px 6px rgba(31,32,36,0.05), 0 16px 40px -16px rgba(76,46,170,0.22)',
+        modal: '0 24px 64px -16px rgba(31,32,36,0.28)',
+        glow: '0 10px 28px -8px rgba(108,59,255,0.55)',
+        nav: '0 10px 36px -10px rgba(76,46,170,0.30), 0 1px 2px rgba(31,32,36,0.06)',
+        focus: '0 0 0 4px rgba(108,59,255,0.18)',
       },
-      transitionDuration: {
-        fast: '150ms',
-        base: '200ms',
-        slow: '300ms',
+      keyframes: {
+        'fade-in': { from: { opacity: '0' }, to: { opacity: '1' } },
+        'sheet-up': {
+          from: { opacity: '0', transform: 'translateY(24px)' },
+          to: { opacity: '1', transform: 'translateY(0)' },
+        },
+        'pop-in': {
+          from: { opacity: '0', transform: 'scale(0.97) translateY(6px)' },
+          to: { opacity: '1', transform: 'scale(1) translateY(0)' },
+        },
+        breathe: {
+          '0%, 100%': { transform: 'scale(1)', opacity: '0.9' },
+          '50%': { transform: 'scale(1.06)', opacity: '1' },
+        },
+        'spin-slow': { to: { transform: 'rotate(360deg)' } },
       },
-      screens: {
-        sm: '640px',
-        md: '768px',
-        lg: '1024px',
-        xl: '1280px',
-        '2xl': '1536px',
+      animation: {
+        'fade-in': 'fade-in 180ms ease-out',
+        'sheet-up': 'sheet-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+        'pop-in': 'pop-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+        breathe: 'breathe 2.4s ease-in-out infinite',
+        'spin-slow': 'spin-slow 6s linear infinite',
       },
       maxWidth: {
-        content: '1200px',
-        sidebar: '280px',
+        content: '1120px',
       },
     },
   },

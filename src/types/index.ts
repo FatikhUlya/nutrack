@@ -210,6 +210,8 @@ export interface ToastMessage {
   title: string;
   description?: string;
   duration?: number;
+  /** Optional inline action, e.g. "Urungkan" (undo) after a delete. */
+  action?: { label: string; onClick: () => void };
 }
 
 export type DialogState = 'closed' | 'open';

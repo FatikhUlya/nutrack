@@ -1,23 +1,12 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
-import {
-  Activity,
-  Mail,
-  Lock,
-  Eye,
-  EyeOff,
-  ArrowRight,
-  ShieldCheck,
-  AlertCircle,
-  CheckCircle2,
-  Database,
-  KeyRound,
-  UserCheck,
-} from 'lucide-react';
+import { AlertCircle, ArrowRight, Camera, CheckCircle2, ChartColumn, Eye, EyeOff, HardDrive, Lock, Mail, Sparkles } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { Logo } from '@/components/ui/Logo';
+import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -26,31 +15,23 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-
-  // Forgot password mode
   const [isForgotMode, setIsForgotMode] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
-
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // If already logged in, redirect to home safely via useEffect
   useEffect(() => {
     if (user) {
       router.replace('/');
       return;
     }
-
-    // Check for Supabase error or confirmation tokens in hash
+    // Supabase error / confirmation tokens in the URL hash
     if (typeof window !== 'undefined' && window.location.hash) {
-      const hash = window.location.hash.substring(1);
-      const params = new URLSearchParams(hash);
+      const params = new URLSearchParams(window.location.hash.substring(1));
       const errorDesc = params.get('error_description');
-      const errorCode = params.get('error_code');
-
-      if (errorCode === 'otp_expired') {
-        setErrorMsg('Tautan email telah kedaluwarsa atau tidak valid. Silakan lakukan reset kata sandi atau masuk kembali.');
+      if (params.get('error_code') === 'otp_expired') {
+        setErrorMsg('Tautan email sudah kedaluwarsa. Silakan minta tautan reset baru atau masuk kembali.');
       } else if (errorDesc) {
         setErrorMsg(decodeURIComponent(errorDesc.replace(/\+/g, ' ')));
       }
@@ -61,24 +42,14 @@ export default function LoginPage() {
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
-
-    if (!email.trim() || !password.trim()) {
-      setErrorMsg('Harap masukkan email dan kata sandi.');
-      return;
-    }
-
+    if (!email.trim() || !password.trim()) return setErrorMsg('Masukkan email dan kata sandi.');
     setIsSubmitting(true);
-
     try {
       const res = await signIn(email.trim(), password);
-      if (res.error) {
-        setErrorMsg(res.error);
-      } else {
-        router.push('/');
-      }
+      if (res.error) setErrorMsg(res.error);
+      else router.push('/');
     } catch (err: unknown) {
-      const error = err as Error;
-      setErrorMsg(error?.message || 'Terjadi kesalahan sistem.');
+      setErrorMsg((err as Error)?.message || 'Terjadi kesalahan sistem.');
     } finally {
       setIsSubmitting(false);
     }
@@ -88,244 +59,161 @@ export default function LoginPage() {
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
-
-    if (!resetEmail.trim()) {
-      setErrorMsg('Harap masukkan email Anda.');
-      return;
-    }
-
+    if (!resetEmail.trim()) return setErrorMsg('Masukkan email Anda.');
     setIsSubmitting(true);
-
     try {
       const res = await resetPassword(resetEmail.trim());
-      if (res.error) {
-        setErrorMsg(res.error);
-      } else {
-        setSuccessMsg(res.message || 'Tautan reset sandi telah dikirim ke email Anda.');
-      }
+      if (res.error) setErrorMsg(res.error);
+      else setSuccessMsg(res.message || 'Tautan reset kata sandi telah dikirim ke email Anda.');
     } catch (err: unknown) {
-      const error = err as Error;
-      setErrorMsg(error?.message || 'Gagal mengirim instruksi reset kata sandi.');
+      setErrorMsg((err as Error)?.message || 'Gagal mengirim tautan reset.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  return (
-    <div className="min-h-screen bg-[#121416] text-[#F4F5F6] flex flex-col justify-center items-center px-4 py-8 relative overflow-hidden font-sans">
-      {/* Background ambient neon glow effects */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-[#D6FF3F]/5 rounded-full blur-[140px] pointer-events-none" />
-      <div className="absolute bottom-10 right-10 w-[300px] h-[300px] bg-[#10B981]/5 rounded-full blur-[100px] pointer-events-none" />
+  const switchMode = (forgot: boolean) => {
+    setIsForgotMode(forgot);
+    if (forgot) setResetEmail(email);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+  };
 
-      {/* Main Container Card */}
-      <div className="w-full max-w-md z-10">
-        {/* Brand Header */}
-        <div className="text-center mb-8">
-          <Link href="/" className="inline-flex items-center gap-3 group mb-4">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#D6FF3F] text-[#17191B] shadow-[0_0_25px_rgba(214,255,63,0.35)] transition-transform group-hover:scale-105">
-              <Activity className="h-7 w-7 stroke-[2.8]" />
-            </div>
-            <div className="flex flex-col text-left">
-              <span className="text-2xl font-black tracking-tight text-[#F4F5F6] leading-none">
-                NUTRACK
-              </span>
-              <span className="text-[11px] font-bold uppercase tracking-widest text-[#D6FF3F] leading-none mt-1.5">
-                Nutrition & Health AI
-              </span>
-            </div>
-          </Link>
-          <p className="text-sm text-[#8E959C]">
-            Portal Masuk Eksklusif — Akun Dikelola oleh Administrator
+  return (
+    <div className="ambient-strong grain flex min-h-[100dvh]">
+      {/* Brand panel — desktop only */}
+      <section className="relative hidden flex-1 flex-col justify-between p-12 lg:flex" aria-hidden>
+        <Logo />
+        <div className="max-w-lg">
+          <span className="orb mb-8 block h-24 w-24 animate-breathe" />
+          <h2 className="text-[3.25rem] font-extrabold leading-[1.05] tracking-tight text-ink">
+            Makan lebih sadar,
+            <br />
+            <span className="text-ink-faint">satu catatan</span> setiap kali.
+          </h2>
+          <ul className="mt-10 space-y-4 text-body text-ink-soft">
+            {[
+              [Camera, 'Foto piring Anda — AI menghitung kalori dan makronya.'],
+              [Sparkles, 'Target harian yang dihitung dari tubuh dan tujuan Anda.'],
+              [ChartColumn, 'Lihat pola mingguan, bukan hanya angka hari ini.'],
+            ].map(([Icon, text], i) => {
+              const I = Icon as typeof Camera;
+              return (
+                <li key={i} className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white/70 text-primary shadow-card">
+                    <I className="h-5 w-5" />
+                  </span>
+                  {text as string}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+        <p className="text-caption text-ink-muted">© NUTRACK</p>
+      </section>
+
+      {/* Form */}
+      <main className="flex w-full flex-col items-center justify-center px-5 py-10 lg:w-[520px] lg:shrink-0 lg:bg-white/60 lg:backdrop-blur-xl">
+        <div className="w-full max-w-sm">
+          <div className="mb-8 lg:hidden">
+            <Logo size="lg" />
+          </div>
+
+          <h1 className="text-h1 font-extrabold text-ink">{isForgotMode ? 'Reset kata sandi' : 'Selamat datang kembali'}</h1>
+          <p className="mt-1 text-body text-ink-muted">
+            {isForgotMode ? 'Kami akan mengirim tautan untuk membuat sandi baru.' : 'Masuk untuk melanjutkan catatan Anda.'}
           </p>
 
-          {/* Database Mode Status Badge */}
-          <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-[#202326] border border-[#2D3134] text-[#A7ADB3]">
-            <Database className="h-3 w-3 text-[#D6FF3F]" />
-            <span>
-              {isConfigured
-                ? 'Terhubung: Supabase Cloud Database'
-                : 'Mode: Multi-User Local Storage'}
-            </span>
+          <div className="mt-6 space-y-3" aria-live="polite">
+            {errorMsg && (
+              <p role="alert" className="flex items-start gap-2 rounded-xl bg-danger-soft p-3 text-caption text-danger">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                {errorMsg}
+              </p>
+            )}
+            {successMsg && (
+              <p className="flex items-start gap-2 rounded-xl bg-success-soft p-3 text-caption text-success">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                {successMsg}
+              </p>
+            )}
           </div>
-        </div>
-
-        {/* Card Body */}
-        <div className="bg-[#1C1F22]/90 backdrop-blur-2xl border border-[#2D3134] rounded-3xl p-6 sm:p-8 shadow-2xl">
-          {/* Header Title */}
-          <div className="flex items-center justify-between pb-4 mb-4 border-b border-[#2D3134]">
-            <div className="flex items-center gap-2">
-              <KeyRound className="h-4 w-4 text-[#D6FF3F]" />
-              <h2 className="text-sm font-bold text-[#F4F5F6]">
-                {isForgotMode ? 'Reset Kata Sandi' : 'Masuk ke Aplikasi'}
-              </h2>
-            </div>
-            <span className="text-[11px] font-medium text-[#747C83]">
-              {isForgotMode ? 'Pemulihan Akun' : 'Autentikasi Terproteksi'}
-            </span>
-          </div>
-
-          {/* Alerts */}
-          {errorMsg && (
-            <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300 animate-fade-in">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {successMsg && (
-            <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300 animate-fade-in">
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400 mt-0.5" />
-              <span>{successMsg}</span>
-            </div>
-          )}
 
           {!isForgotMode ? (
-            /* Login Form */
-            <form onSubmit={handleLogin} className="space-y-4">
+            <form onSubmit={handleLogin} className="mt-4 space-y-4" noValidate>
+              <Input
+                label="Email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="nama@email.com"
+                leftIcon={<Mail />}
+                autoComplete="email"
+                required
+              />
               <div>
-                <label className="block text-xs font-bold text-[#A7ADB3] mb-1.5">
-                  Email Akun
-                </label>
-                <div className="relative flex items-center">
-                  <Mail className="absolute left-3.5 h-4 w-4 text-[#747C83]" />
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="nama@email.com"
-                    required
-                    className="w-full rounded-xl bg-[#121416] border border-[#2D3134] pl-10 pr-4 py-2.5 text-sm text-[#F4F5F6] placeholder-[#5C636A] focus:border-[#D6FF3F] focus:outline-none focus:ring-1 focus:ring-[#D6FF3F] transition-all"
-                  />
-                </div>
+                <Input
+                  label="Kata sandi"
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Kata sandi Anda"
+                  leftIcon={<Lock />}
+                  autoComplete="current-password"
+                  required
+                  rightSlot={
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((s) => !s)}
+                      className="rounded-full p-1.5 text-ink-muted hover:text-ink"
+                      aria-label={showPassword ? 'Sembunyikan sandi' : 'Tampilkan sandi'}
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  }
+                />
+                <button type="button" onClick={() => switchMode(true)} className="mt-2 text-caption font-semibold text-primary hover:underline">
+                  Lupa kata sandi?
+                </button>
               </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-bold text-[#A7ADB3]">
-                    Kata Sandi
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsForgotMode(true);
-                      setResetEmail(email);
-                      setErrorMsg(null);
-                      setSuccessMsg(null);
-                    }}
-                    className="text-[11px] font-semibold text-[#D6FF3F] hover:underline"
-                  >
-                    Lupa sandi?
-                  </button>
-                </div>
-                <div className="relative flex items-center">
-                  <Lock className="absolute left-3.5 h-4 w-4 text-[#747C83]" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan kata sandi Anda"
-                    required
-                    className="w-full rounded-xl bg-[#121416] border border-[#2D3134] pl-10 pr-10 py-2.5 text-sm text-[#F4F5F6] placeholder-[#5C636A] focus:border-[#D6FF3F] focus:outline-none focus:ring-1 focus:ring-[#D6FF3F] transition-all"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-3.5 text-[#747C83] hover:text-[#F4F5F6] transition-colors"
-                  >
-                    {showPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {/* Submit Button */}
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full mt-2 flex items-center justify-center gap-2 rounded-xl bg-[#D6FF3F] py-3 text-sm font-extrabold text-[#17191B] shadow-[0_0_20px_rgba(214,255,63,0.3)] hover:bg-[#C7F02D] active:scale-[0.98] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isSubmitting ? (
-                  <div className="h-5 w-5 border-2 border-[#17191B] border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <>
-                    <span>Masuk ke Akun</span>
-                    <ArrowRight className="h-4 w-4 stroke-[2.5]" />
-                  </>
-                )}
-              </button>
+              <Button type="submit" size="lg" fullWidth isLoading={isSubmitting} rightIcon={<ArrowRight className="h-4 w-4" />}>
+                Masuk
+              </Button>
             </form>
           ) : (
-            /* Forgot Password Form */
-            <form onSubmit={handleResetPassword} className="space-y-4">
-              <p className="text-xs text-[#8E959C]">
-                Masukkan alamat email yang terdaftar. Kami akan mengirimkan tautan untuk membuat kata sandi baru.
-              </p>
-
-              <div>
-                <label className="block text-xs font-bold text-[#A7ADB3] mb-1.5">
-                  Email Akun Terdaftar
-                </label>
-                <div className="relative flex items-center">
-                  <Mail className="absolute left-3.5 h-4 w-4 text-[#747C83]" />
-                  <input
-                    type="email"
-                    value={resetEmail}
-                    onChange={(e) => setResetEmail(e.target.value)}
-                    placeholder="nama@email.com"
-                    required
-                    className="w-full rounded-xl bg-[#121416] border border-[#2D3134] pl-10 pr-4 py-2.5 text-sm text-[#F4F5F6] placeholder-[#5C636A] focus:border-[#D6FF3F] focus:outline-none focus:ring-1 focus:ring-[#D6FF3F] transition-all"
-                  />
-                </div>
-              </div>
-
-              <div className="flex gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsForgotMode(false);
-                    setErrorMsg(null);
-                    setSuccessMsg(null);
-                  }}
-                  className="w-1/3 py-2.5 text-xs font-bold rounded-xl bg-[#121416] border border-[#2D3134] text-[#A7ADB3] hover:text-[#F4F5F6] transition-all"
-                >
-                  Kembali
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="w-2/3 flex items-center justify-center gap-1.5 rounded-xl bg-[#D6FF3F] py-2.5 text-xs font-extrabold text-[#17191B] shadow-sm hover:bg-[#C7F02D] transition-all disabled:opacity-50"
-                >
-                  {isSubmitting ? (
-                    <div className="h-4 w-4 border-2 border-[#17191B] border-t-transparent rounded-full animate-spin" />
-                  ) : (
-                    <span>Kirim Tautan Reset</span>
-                  )}
-                </button>
-              </div>
+            <form onSubmit={handleResetPassword} className="mt-4 space-y-4" noValidate>
+              <Input
+                label="Email terdaftar"
+                type="email"
+                value={resetEmail}
+                onChange={(e) => setResetEmail(e.target.value)}
+                placeholder="nama@email.com"
+                leftIcon={<Mail />}
+                autoComplete="email"
+                required
+              />
+              <Button type="submit" size="lg" fullWidth isLoading={isSubmitting}>
+                Kirim tautan reset
+              </Button>
+              <Button variant="ghost" fullWidth onClick={() => switchMode(false)}>
+                Kembali ke halaman masuk
+              </Button>
             </form>
           )}
 
-          {/* Registration Notice */}
-          <div className="mt-6 p-3.5 rounded-2xl bg-[#121416]/90 border border-[#2D3134] flex items-start gap-3">
-            <UserCheck className="h-4 w-4 text-[#D6FF3F] shrink-0 mt-0.5" />
-            <div className="text-[11px] leading-relaxed text-[#8E959C]">
-              <span className="font-bold text-[#F4F5F6] block mb-0.5">
-                Belum memiliki akun?
-              </span>
-              Pembuatan akun baru dilakukan secara terpusat oleh <strong className="text-[#D6FF3F]">Administrator</strong>. Silakan hubungi admin Anda untuk mendapatkan akses login.
-            </div>
+          <div className="mt-8 rounded-2xl bg-white/70 p-4 text-caption text-ink-soft shadow-card">
+            <p className="font-bold text-ink">Belum punya akun?</p>
+            Akun dibuat oleh admin. Hubungi admin Anda untuk mendapatkan akses.
           </div>
-        </div>
 
-        {/* Security Note */}
-        <div className="mt-6 flex items-center justify-center gap-2 text-xs text-[#747C83]">
-          <ShieldCheck className="h-4 w-4 text-[#10B981]" />
-          <span>Keamanan database terenkripsi & data terisolasi penuh.</span>
+          {!isConfigured && (
+            <p className="mt-4 flex items-center gap-2 text-label text-ink-muted">
+              <HardDrive className="h-3.5 w-3.5" />
+              Mode lokal — data hanya tersimpan di perangkat ini.
+            </p>
+          )}
         </div>
-      </div>
+      </main>
     </div>
   );
 }
